@@ -74,6 +74,7 @@
     if (tab === "smart" && S.scan) renderSmart();
     if (tab === "sector" && S.scan) renderSector();
     if (tab === "lab") renderLab();
+    if (tab === "desk") renderDesk();
     if (tab === "validate") renderValidation();
     if (tab === "journal") renderJournal();
   }
@@ -214,8 +215,8 @@
     const el = $("tab-smart");
     el.innerHTML = `
       <div class="card" style="margin-bottom:12px;padding:10px 14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <span class="h" style="margin-right:6px">11-SKILL PIPELINE</span>
-        ${["1 Scan", "2 News", "3 Entry", "4 Exit", "5 Time Machine", "6 Size", "7 Risk", "8 Approve (yes)", "9 Alerts", "10 IC Analyst", "11 Bulk/Block Deals"].map((l) => `<span class="pill blue">${l}</span>`).join('<span class="muted" style="font-size:10px">→</span>')}
+        <span class="h" style="margin-right:6px">17-SKILL DESK</span>
+        ${["1 Scan", "2 News", "3 Entry", "4 Exit", "5 Time Machine", "6 Size", "7 Risk", "8 Approve", "9 Alerts", "10 IC Analyst", "11 Bulk/Block", "12 Screener", "13 FII/DII Copycat", "14 Rebalance", "15 India Tax", "16 Gaps", "17 Adaptive"].map((l) => `<span class="pill blue">${l}</span>`).join("")}
       </div>
 
       <div class="regime-bar">
@@ -538,10 +539,11 @@
     const modal = $("stockModal"), body = $("modalBody");
     modal.hidden = false;
     body.innerHTML = `<div class="boot"><div class="spin"></div>Loading ${sym} (${tf}) chart &amp; Research Note...</div>`;
-    const [det, memo, newsData] = await Promise.all([
+    const [det, memo, newsData, gapData] = await Promise.all([
       apiGet(`/api/stock/${encodeURIComponent(sym)}?tf=${tf}`),
       apiGet(`/api/research/${encodeURIComponent(sym)}`),
       apiGet(`/api/news/${encodeURIComponent(sym)}`).catch(() => ({ items: [], risk_flag: false })),
+      apiGet(`/api/gaps/${encodeURIComponent(sym)}`).catch(() => ({ samples: 0, up_gaps: {}, down_gaps: {} })),
     ]);
 
     const ringColor = memo.total == null ? "#64748b" : memo.total >= 70 ? "#22c55e" : memo.total >= 55 ? "#f59e0b" : "#f43f5e";
@@ -668,10 +670,14 @@
             </div>
           </div>
           <div class="card">
-            <div class="h">trader-entry · Closed-Bar Check</div>
+            <div class="h">trader-entry · Closed-Bar &amp; trader-gaps · Gap Study</div>
             <div style="margin-top:8px;font-size:12px">
               <span class="pill ${det.entry_check?.status === "triggered" ? "up" : "amber"}">${(det.entry_check?.status || "waiting").toUpperCase()}</span>
-              <p style="margin:6px 0 0;color:var(--ink2)">${det.entry_check?.reason || "Waiting for completed bar close."}</p>
+              <p style="margin:6px 0 10px;color:var(--ink2)">${det.entry_check?.reason || "Waiting for completed bar close."}</p>
+              ${gapData.samples ? `<div class="mono" style="font-size:11px;border-top:1px solid var(--line);padding-top:8px">
+                <div><b>Gap Up (${gapData.up_gaps.count}):</b> Fill ${gapData.up_gaps.fill_pct}% · Cont ${gapData.up_gaps.continue_pct}% · <span class="blue">${gapData.up_gaps.bias}</span></div>
+                <div style="margin-top:3px"><b>Gap Dn (${gapData.down_gaps.count}):</b> Fill ${gapData.down_gaps.fill_pct}% · Cont ${gapData.down_gaps.continue_pct}% · <span class="blue">${gapData.down_gaps.bias}</span></div>
+              </div>` : `<div class="muted" style="font-size:11px">Not enough >=0.75% gap samples.</div>`}
             </div>
           </div>
         </div>
@@ -754,6 +760,83 @@
         toast(`Approved paper trade: ${sig.direction} ${chk.qty} × ${sig.symbol}`, "ok");
         modal.hidden = true;
       } catch (e) { toast(e.message, "err"); }
+    };
+  }
+
+  // ===================== 5B. SCREENER, COPYCAT, REBALANCE, TAX & ADAPTIVE =====================
+  async function renderDesk() {
+    const el = $("tab-desk");
+    el.innerHTML = `<div class="boot"><div class="spin"></div>Loading Screener, FII/DII Copycat Basket, Rebalancer, India Tax &amp; Adaptive Rotator...</div>`;
+    const [scr, copy, tax, reb] = await Promise.all([
+      apiGet("/api/screener?min_rs63=0&uptrend=1"),
+      apiGet("/api/copycat"),
+      apiGet("/api/tax"),
+      apiPost("/api/rebalance", { band_pct: 2.0 }),
+    ]);
+
+    el.innerHTML = `
+      <div class="sec-head" style="margin-top:0">
+        <h2>STOCK <span>SCREENER</span> (trader-screener)</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:11.5px">
+          <label>Min RS63% <input id="scRs" type="number" value="0" style="width:60px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px" class="mono"/></label>
+          <label>Min Vol× <input id="scVx" type="number" step="0.1" value="0" style="width:60px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px" class="mono"/></label>
+          <label><input id="scUp" type="checkbox" checked/> Uptrend only</label>
+          <button class="btn-primary" id="runScrBtn">Filter</button>
+        </div>
+      </div>
+      <div class="card" id="scrOut">
+        <div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Sector</th><th>LTP</th><th>1D %</th><th>RS63 %</th><th>Vol×</th><th>RSI14</th><th>ATR%</th><th>From 52W</th><th>Phase</th></tr></thead><tbody>
+          ${scr.matches.slice(0, 15).map((m) => `<tr><td><b class="sym-link" data-sym="${m.symbol}" style="cursor:pointer">${m.symbol}</b></td><td style="font-family:Inter">${m.sector}</td><td>${fmtInr(m.ltp, 1)}</td><td class="${cls(m.chg1d)}">${pct(m.chg1d)}</td><td class="${cls(m.rs63)}"><b>${m.rs63 >= 0 ? "+" : ""}${m.rs63}%</b></td><td>${m.vol_x}×</td><td>${m.rsi14}</td><td>${m.atr_pct}%</td><td class="muted">${m.from_52w}%</td><td><span class="pill blue">${m.wyckoff}</span></td></tr>`).join("")}
+        </tbody></table></div>
+      </div>
+
+      <div class="lab-grid" style="margin-top:14px">
+        <div class="card">
+          <div class="h">trader-copycat · FII/DII Flow &amp; Capped Momentum Basket (₹${fmt(copy.budget_inr, 0)})</div>
+          ${copy.fii_dii.length ? `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:8px 0" class="mono">${copy.fii_dii.map((x) => `<span class="pill ${(+x.net_cr) >= 0 ? "up" : "down"}">${x.category}: ₹${x.net_cr} Cr</span>`).join("")}</div>` : `<div class="muted" style="font-size:11px;margin:6px 0">NSE FII/DII feed unavailable right now (no numbers fabricated).</div>`}
+          <div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Sector</th><th>RS63</th><th>Weight</th><th>Qty</th><th>Target ₹</th></tr></thead><tbody>
+            ${copy.basket.map((b) => `<tr><td><b class="sym-link" data-sym="${b.symbol}" style="cursor:pointer">${b.symbol}</b></td><td style="font-family:Inter">${b.sector}</td><td class="${cls(b.rs63)}">${b.rs63 >= 0 ? "+" : ""}${b.rs63}%</td><td>${b.weight_pct}%</td><td>${b.qty}</td><td>${fmtInr(b.actual_inr, 0)}</td></tr>`).join("")}
+          </tbody></table></div>
+          <div class="muted" style="font-size:10.5px;margin-top:6px">Cash Buffer: <b>${fmtInr(copy.cash_buffer_inr, 0)}</b> · Idle: <b>${fmtInr(copy.idle_inr, 0)}</b></div>
+        </div>
+        <div class="card">
+          <div class="h">trader-tax · India STCG (20%) / LTCG (12.5%) &amp; Harvest</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0" class="mono">
+            <div class="card" style="padding:8px"><small class="muted">STCG Gain / Est Tax</small><br><b class="${cls(tax.stcg_gain_inr)}">${fmtInr(tax.stcg_gain_inr)}</b> / ${fmtInr(tax.stcg_est_tax)}</div>
+            <div class="card" style="padding:8px"><small class="muted">LTCG Gain / Est Tax</small><br><b class="${cls(tax.ltcg_gain_inr)}">${fmtInr(tax.ltcg_gain_inr)}</b> / ${fmtInr(tax.ltcg_est_tax)}</div>
+            <div class="card" style="padding:8px"><small class="muted">LTCG Exempt Left</small><br><b class="up">${fmtInr(tax.ltcg_exempt_left)}</b></div>
+            <div class="card" style="padding:8px"><small class="muted">Intraday Speculative</small><br><b class="${cls(tax.intraday_speculative_inr)}">${fmtInr(tax.intraday_speculative_inr)}</b></div>
+          </div>
+          <div class="muted" style="font-size:10.5px">${tax.note}</div>
+          <div class="h" style="margin:12px 0 6px">trader-rebalance · Drift Orders (±${reb.band_pct}% band)</div>
+          <div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Cur%</th><th>Tgt%</th><th>Action</th><th>Qty</th></tr></thead><tbody>
+            ${reb.orders.slice(0, 6).map((o) => `<tr><td><b>${o.symbol}</b></td><td>${o.cur_pct}%</td><td>${o.tgt_pct}%</td><td><span class="pill ${o.action === "BUY" ? "up" : o.action === "SELL" ? "down" : ""}">${o.action}</span></td><td>${o.qty}</td></tr>`).join("") || `<tr><td colspan="5" class="muted" style="text-align:center;padding:10px">${reb.note || "No holdings yet."}</td></tr>`}
+          </tbody></table></div>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <h2>ADAPTIVE STRATEGY <span class="up">ROTATOR</span> (trader-adaptive)</h2>
+        <button class="btn-up" id="runAdaptBtn">Compute Trailing Strategy Rotation</button>
+      </div>
+      <div class="card" id="adaptOut"><div class="muted" style="font-size:12px">Click Compute to rank swing strategies across 25 liquid NSE stocks after Indian CNC costs (<b>ACTIVE</b> vs <b>REDUCED</b> vs <b>PAUSE</b>).</div></div>
+    `;
+
+    el.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "1d")));
+    $("runScrBtn").onclick = async () => {
+      const r = await apiGet(`/api/screener?min_rs63=${+$("scRs").value}&min_vol_x=${+$("scVx").value}&uptrend=${$("scUp").checked ? 1 : 0}`);
+      $("scrOut").innerHTML = `<div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Sector</th><th>LTP</th><th>1D %</th><th>RS63 %</th><th>Vol×</th><th>RSI14</th><th>ATR%</th><th>From 52W</th><th>Phase</th></tr></thead><tbody>
+        ${r.matches.slice(0, 20).map((m) => `<tr><td><b class="sym-link" data-sym="${m.symbol}" style="cursor:pointer">${m.symbol}</b></td><td style="font-family:Inter">${m.sector}</td><td>${fmtInr(m.ltp, 1)}</td><td class="${cls(m.chg1d)}">${pct(m.chg1d)}</td><td class="${cls(m.rs63)}"><b>${m.rs63 >= 0 ? "+" : ""}${m.rs63}%</b></td><td>${m.vol_x}×</td><td>${m.rsi14}</td><td>${m.atr_pct}%</td><td class="muted">${m.from_52w}%</td><td><span class="pill blue">${m.wyckoff}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
+      $("scrOut").querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "1d")));
+    };
+    $("runAdaptBtn").onclick = async () => {
+      $("runAdaptBtn").disabled = true; $("runAdaptBtn").textContent = "Computing...";
+      const a = await apiGet("/api/adaptive?n=25");
+      $("adaptOut").innerHTML = `<div class="tw"><table class="tbl"><thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>Avg Net %</th><th>Expectancy</th><th>Status</th></tr></thead><tbody>
+        ${a.strategies.map((s) => `<tr><td><b>${s.strategy}</b></td><td>${s.trades}</td><td>${s.win_pct}%</td><td class="${cls(s.avg_net_pct)}">${pct(s.avg_net_pct)}</td><td class="${cls(s.expectancy_r)}"><b>${s.expectancy_r >= 0 ? "+" : ""}${s.expectancy_r}R</b></td><td><span class="pill ${s.status === "ACTIVE" ? "up" : s.status === "PAUSE" ? "down" : "amber"}">${s.status}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
+      $("runAdaptBtn").disabled = false; $("runAdaptBtn").textContent = "Recompute Rotation";
     };
   }
 

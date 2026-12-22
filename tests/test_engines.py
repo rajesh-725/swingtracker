@@ -11,7 +11,10 @@ from engine import backtest as BT
 from engine import entry_exit as EE
 from engine import news as NW
 from engine import pipeline as PL
+from engine import portfolio_tools as PT
+from engine import quant_extras as QX
 from engine import regime as RG
+from engine import screener as SCR
 from engine import smc as SMC
 from engine import structure as S
 from engine import timemachine as TM
@@ -119,13 +122,13 @@ class TestSwingTrackerV2(unittest.TestCase):
     def test_all_11_skills_present_and_engines_work(self):
         skills_dir = Path(__file__).resolve().parent.parent / "skills"
         found = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
-        self.assertEqual(len(found), 11)
+        self.assertEqual(len(found), 17)
         for s in found:
             self.assertTrue((skills_dir / s / "SKILL.md").exists(), s)
             self.assertTrue((skills_dir / s / "run.py").exists(), s)
 
         # Entry & Exit planner checks
-        df = make_bars(60, 1000, 1.5, swing_amp=4.0)
+        df = make_bars(80, 1000, 1.5, swing_amp=6.0)
         ec = EE.check_entry(df, "TEST", setup="level", level=float(df["close"].iloc[-1]) - 5)
         self.assertEqual(ec["status"], "triggered")
         ep = EE.plan_exit(1050.0, "LONG", "atr:1.5", "2R", df=df, horizon="SWING")
@@ -133,6 +136,16 @@ class TestSwingTrackerV2(unittest.TestCase):
         self.assertGreater(ep["target"], 1050.0)
         self.assertIn("REGULATORY", NW._tag_headline("SEBI issues notice to broker"))
         self.assertIn("EARNINGS", NW._tag_headline("HDFC Bank Q3 net profit jumps 12%"))
+
+        # New v4 skill engines (screener, rebalance, tax, gaps)
+        sc = SCR.screen_universe({"TCS": df}, df, {"min_turnover_cr": 0})
+        self.assertIn("matches", sc)
+        reb = PT.rebalance_plan([{"symbol": "TCS", "qty": 10, "price": 1000}], [{"symbol": "TCS", "ltp": 1000, "weight_pct": 50}, {"symbol": "INFY", "ltp": 500, "weight_pct": 50}], {"TCS": 1000, "INFY": 500})
+        self.assertEqual(len(reb["orders"]), 2)
+        tax = PT.indian_tax_summary([{"horizon": "SWING", "date": "2026-01-01", "exit_date": "2026-06-01", "pnl_inr": 10000}], [], {})
+        self.assertEqual(tax["stcg_est_tax"], 2000)
+        gap = QX.gap_study("TEST", df, min_gap_pct=0.2)
+        self.assertIn("up_gaps", gap)
 
 
 if __name__ == "__main__":

@@ -21,8 +21,11 @@ from engine import entry_exit as EE
 from engine import market as M
 from engine import news as NW
 from engine import pipeline as PL
+from engine import portfolio_tools as PT
+from engine import quant_extras as QX
 from engine import research as RS
 from engine import scanner as SC
+from engine import screener as SCR
 from engine import smc as SMC
 from engine import structure as S
 from engine import timemachine as TM
@@ -44,6 +47,12 @@ SKILLS_MANIFEST = [
     {"step": 9, "id": "trader-alerts", "name": "Price Alerts", "role": "Stop/target/15:15 IST flat-by"},
     {"step": 10, "id": "trader-analyst", "name": "IC Analyst", "role": "9-section NSE equity research memo"},
     {"step": 11, "id": "trader-deals", "name": "Bulk/Block Deals", "role": "NSE institutional deal disclosures"},
+    {"step": 12, "id": "trader-screener", "name": "Stock Screener", "role": "Custom RS/Vol/ATR/Trend screener"},
+    {"step": 13, "id": "trader-copycat", "name": "FII/DII & Copycat", "role": "NSE FII/DII flows & capped basket"},
+    {"step": 14, "id": "trader-rebalance", "name": "Rebalancer", "role": "Weight-drift Buy/Sell orders"},
+    {"step": 15, "id": "trader-tax", "name": "India Tax Desk", "role": "STCG 20% / LTCG 12.5% & harvest"},
+    {"step": 16, "id": "trader-gaps", "name": "Gap Study", "role": "Gap Fill vs Gap-and-Go odds"},
+    {"step": 17, "id": "trader-adaptive", "name": "Adaptive Rotator", "role": "Ranks active vs paused setups"},
 ]
 
 _LOCK = threading.Lock()
@@ -234,6 +243,30 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json(EE.check_entry(df, sym, setup, lvl))
             if p == "/api/deals":
                 return self._send_json(DL.fetch_deals(qs.get("fresh", ["0"])[0] == "1"))
+            if p == "/api/screener":
+                ctx = _load_context(False)
+                rules = {
+                    "min_rs63": float(qs.get("min_rs63", ["0"])[0]),
+                    "min_vol_x": float(qs.get("min_vol_x", ["0"])[0]),
+                    "max_atr_pct": float(qs.get("max_atr_pct", ["6"])[0]),
+                    "min_turnover_cr": float(qs.get("min_turnover_cr", ["15"])[0]),
+                    "uptrend_only": qs.get("uptrend", ["0"])[0] == "1",
+                    "sector": qs.get("sector", [""])[0],
+                }
+                return self._send_json(SCR.screen_universe(ctx["stocks"], ctx["macro"].get("nifty"), rules))
+            if p == "/api/copycat":
+                ctx = _load_context(False)
+                return self._send_json(PT.fii_dii_and_basket(ctx["stocks"], ctx["macro"].get("nifty"), float(qs.get("budget", ["500000"])[0]), int(qs.get("top", ["8"])[0])))
+            if p == "/api/tax":
+                tr = PL.load_trades()
+                return self._send_json(PT.indian_tax_summary([t for t in tr if t["status"] == "CLOSED"], [t for t in tr if t["status"] == "OPEN"], _ltp_map()))
+            if p.startswith("/api/gaps/"):
+                sym = unquote(p.split("/api/gaps/")[1]).upper()
+                df, _ = M.fetch_bars(sym, "1d", "2y", False)
+                return self._send_json(QX.gap_study(sym, df, float(qs.get("min_gap", ["0.75"])[0])))
+            if p == "/api/adaptive":
+                ctx = _load_context(False)
+                return self._send_json(QX.adaptive_rotation(ctx["stocks"], sample_limit=int(qs.get("n", ["25"])[0])))
             if p == "/api/alerts":
                 return self._send_json(AL.evaluate_alerts(_ltp_map()))
             if p == "/api/correlations":
@@ -279,6 +312,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json(TM.run(df, sym, hor, str(body.get("direction", "LONG")).upper(), float(body["entry"]), float(body["stop"]), float(body["target"]), int(body.get("replays", 5000)), int(body.get("seed", 19))))
             if p == "/api/alerts":
                 return self._send_json(AL.add_alert(str(body["symbol"]), str(body["condition"]), float(body["price"]), str(body.get("note", ""))))
+            if p == "/api/rebalance":
+                ctx = _load_context(False)
+                basket = body.get("target_basket") or PT.fii_dii_and_basket(ctx["stocks"], ctx["macro"].get("nifty"))["basket"]
+                holdings = body.get("holdings") or [{"symbol": t["symbol"], "qty": t["qty"], "price": t["entry"]} for t in PL.load_trades() if t["status"] == "OPEN"]
+                return self._send_json(PT.rebalance_plan(holdings, basket, _ltp_map(), float(body.get("band_pct", 2.0))))
             if p == "/api/risk/config":
                 return self._send_json(PL.save_config(body))
             if p == "/api/risk/check":

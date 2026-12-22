@@ -4,6 +4,13 @@ __pycache__/
 .venv/
 data/py_cache/
 data/cache/
+data/journal/
+data/auto_paper_ledger.json
+data/paper_trades.json
+data/risk_verdicts.json
+data/risk_config.json
+data/alerts.json
+data/walk_forward_latest.json
 data/*.log
 *.local
 .DS_Store
