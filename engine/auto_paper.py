@@ -55,11 +55,11 @@ def _save_ledger(ledger: dict) -> None:
         pass
 
 
-def _trade_key(sig: dict, preset: str) -> str:
-    return f"{preset}|{sig['horizon']}|{sig['symbol']}|{sig['direction']}|{sig['strategy']}|{sig['as_of'][:16]}"
+def _trade_key(sig: dict) -> str:
+    return f"UNIFIED|{sig['horizon']}|{sig['symbol']}|{sig['direction']}|{sig['strategy']}|{sig['as_of'][:16]}"
 
 
-def _init_paper_trade(sig: dict, preset: str, mode: str = "FORWARD_PAPER") -> dict:
+def _init_paper_trade(sig: dict, mode: str = "FORWARD_PAPER") -> dict:
     cost_frac = S.indian_cost_frac(sig["horizon"], NOTIONAL_PER_TRADE)
     entry = float(sig["entry"])
     qty = max(1, int(NOTIONAL_PER_TRADE // max(entry, 1.0)))
@@ -68,9 +68,9 @@ def _init_paper_trade(sig: dict, preset: str, mode: str = "FORWARD_PAPER") -> di
     t2 = float(sig["t2"])
     risk_pts = max(0.01, abs(entry - stop))
     return {
-        "key": _trade_key(sig, preset),
+        "key": _trade_key(sig),
         "mode": mode,
-        "preset": preset,
+        "method": "UNIFIED_11_SKILL",
         "horizon": sig["horizon"],
         "symbol": sig["symbol"],
         "sector": sig["sector"],
@@ -179,9 +179,8 @@ def _mark_and_resolve(trade: dict, future_bars: pd.DataFrame) -> dict:
 
 def sync_from_scan(scan_payload: dict, stock_dfs: dict[str, pd.DataFrame],
                    intra_dfs: dict[str, pd.DataFrame]) -> dict:
-    """1. Auto-record every new Long/Short signal from scan_payload.
+    """1. Auto-record every new Long/Short signal from the unified 11-skill scan.
        2. Mark-to-market & resolve all OPEN forward paper trades against newer bars."""
-    preset = scan_payload.get("preset", "STRICT")
     regime_name = (scan_payload.get("regime") or {}).get("regime", "UNKNOWN")
     added = 0
     resolved = 0
@@ -190,16 +189,15 @@ def sync_from_scan(scan_payload: dict, stock_dfs: dict[str, pd.DataFrame],
         ledger = _load_ledger()
         trades = ledger["trades"]
 
-        # Record all new signals (Long & Short, Swing & Intraday)
         all_sigs = (
             list(scan_payload.get("swing_longs") or [])
             + list(scan_payload.get("swing_shorts") or [])
             + list(scan_payload.get("intraday") or [])
         )
         for sig in all_sigs:
-            k = _trade_key(sig, preset)
+            k = _trade_key(sig)
             if k not in trades:
-                t_obj = _init_paper_trade({**sig, "regime_at_entry": regime_name}, preset, "FORWARD_PAPER")
+                t_obj = _init_paper_trade({**sig, "regime_at_entry": regime_name}, "FORWARD_PAPER")
                 trades[k] = t_obj
                 added += 1
 
@@ -304,8 +302,8 @@ def get_validation_summary() -> dict:
     return {
         "last_sync": ledger.get("last_sync"),
         "runs": ledger.get("runs", 0),
+        "method": "UNIFIED_11_SKILL",
         "forward_overall": compute_stats(all_t),
-        "by_preset": _breakdown(all_t, lambda t: t["preset"]),
         "by_direction": _breakdown(all_t, lambda t: t["direction"]),
         "by_horizon": _breakdown(all_t, lambda t: t["horizon"]),
         "by_strategy": _breakdown(all_t, lambda t: t["strategy"]),
@@ -317,10 +315,10 @@ def get_validation_summary() -> dict:
 
 
 def run_walk_forward(stock_dfs: dict[str, pd.DataFrame], macro_dfs: dict[str, pd.DataFrame],
-                     days: int = 60, preset: str = "BALANCED") -> dict:
+                     days: int = 60) -> dict:
     """Honest Out-of-Sample Walk-Forward Replay across the ENTIRE universe for the last N trading days.
-    Strictly NO lookahead: evaluates rules on bars[:i+1], enters at bar[i+1].open, stop-first fills,
-    full Indian CNC delivery costs. Answers 'would these exact live signals have made money?' TODAY."""
+    Strictly NO lookahead: evaluates the single unified method on bars[:i+1], enters at bar[i+1].open,
+    stop-first fills, full Indian CNC delivery costs."""
     nifty_df = macro_dfs.get("nifty")
     vix_df = macro_dfs.get("vix")
     if nifty_df is None or len(nifty_df) < 120:
@@ -329,9 +327,6 @@ def run_walk_forward(stock_dfs: dict[str, pd.DataFrame], macro_dfs: dict[str, pd
     m_reads = CO.macro_readings(macro_dfs)
     days = max(20, min(120, int(days)))
     trades: list[dict] = []
-    preset = preset.upper()
-    if preset not in ("STRICT", "BALANCED", "RAW"):
-        preset = "BALANCED"
 
     # Evaluate every 3rd trading day step for fast, clean non-clustered out-of-sample checks (~5-10s runtime)
     n_idx = nifty_df.index
@@ -368,14 +363,14 @@ def run_walk_forward(stock_dfs: dict[str, pd.DataFrame], macro_dfs: dict[str, pd
                 continue
             slice_df = df.iloc[:pos + 1]
             m_tag, m_note = CO.sector_thesis(st["sector"], m_reads)
-            sigs, _ = SC.evaluate_swing(st, slice_df, n_roc63, reg, preset, None, m_tag, m_note)
+            sigs, _ = SC.evaluate_swing(st, slice_df, n_roc63, reg, None, m_tag, m_note)
             if not sigs:
                 continue
             sig = sigs[0]
             # Strictly enter at NEXT day's OPEN (zero lookahead!)
             next_open = float(df["open"].iloc[pos + 1])
             sig_next = {**sig, "entry": next_open, "regime_at_entry": reg["regime"]}
-            t = _init_paper_trade(sig_next, preset, "WALK_FORWARD")
+            t = _init_paper_trade(sig_next, "WALK_FORWARD")
             # Adjust stop/target relative to actual next_open gap check
             sgn = 1.0 if t["direction"] == "LONG" else -1.0
             if (next_open - t["stop"]) * sgn <= 0:
@@ -398,7 +393,7 @@ def run_walk_forward(stock_dfs: dict[str, pd.DataFrame], macro_dfs: dict[str, pd
 
     result = {
         "generated_at": datetime.now(IST).isoformat()[:19],
-        "preset": preset,
+        "method": "UNIFIED_11_SKILL",
         "days": days,
         "from_date": eval_dates[0] if eval_dates else "",
         "to_date": eval_dates[-1] if eval_dates else "",
@@ -428,10 +423,10 @@ def _render_markdown(ledger: dict) -> str:
         "",
         "## Recent Forward Paper Trades",
         "",
-        "| Date | Preset | Symbol | Hor | Dir | Strategy | Entry | Stop | Target | Exit/LTP | P&L (₹) | R | Status |",
-        "| :--- | :---: | :--- | :---: | :---: | :--- | ---: | ---: | ---: | ---: | ---: | :---: | :--- |",
+        "| Date | Symbol | Hor | Dir | Strategy | Entry | Stop | Target | Exit/LTP | P&L (₹) | R | Status |",
+        "| :--- | :--- | :---: | :---: | :--- | ---: | ---: | ---: | ---: | ---: | :---: | :--- |",
     ]
     for t in sorted(all_t, key=lambda x: x["signal_date"], reverse=True)[:60]:
         px = t["exit_price"] if t["status"] == "CLOSED" else t["current_price"]
-        lines.append(f"| {t['signal_date'][:10]} | {t['preset']} | {t['symbol']} | {t['horizon']} | {t['direction']} | {t['strategy']} | {t['entry']} | {t['stop']} | {t['target']} | {px} | {t['pnl_inr']:.0f} | {t['r_mult']:+.2f}R | {t['exit_reason'] or 'OPEN'} |")
+        lines.append(f"| {t['signal_date'][:10]} | {t['symbol']} | {t['horizon']} | {t['direction']} | {t['strategy']} | {t['entry']} | {t['stop']} | {t['target']} | {px} | {t['pnl_inr']:.0f} | {t['r_mult']:+.2f}R | {t['exit_reason'] or 'OPEN'} |")
     return "\n".join(lines) + "\n"

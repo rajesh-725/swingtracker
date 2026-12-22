@@ -24,7 +24,7 @@ def _entry_options(direction: str, entry: float, stop: float, tgt2: float, pb: f
 
 
 def evaluate_swing(stock: dict, df: pd.DataFrame, nifty_roc63: float | None, reg: dict,
-                   preset: str, sec_rs3m: float | None, macro_tag: str, macro_note: str) -> tuple[list[dict], int]:
+                   sec_rs3m: float | None, macro_tag: str, macro_note: str) -> tuple[list[dict], int]:
     if df is None or len(df) < 60:
         return [], 0
     o, h, l, c, v = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close", "volume"))
@@ -141,9 +141,9 @@ def evaluate_swing(stock: dict, df: pd.DataFrame, nifty_roc63: float | None, reg
         agree = sum(1 for _, _, sc, _ in comps if sc > 0.15)
 
         g_loc = (px > m200 or kind == "SMC") if d == "LONG" else (px < m200)
-        g_trig = True if kind == "MR" else vol_x >= (1.0 if preset == "STRICT" else 0.7)
-        g_trap = True if preset == "RAW" else (ext_atr <= 2.8 and turn_cr >= 15) if preset == "BALANCED" else (len(warns) == 0 or (len(warns) == 1 and warns[0].startswith("Macro")))
-        g_conf = True if preset == "RAW" else (score >= 18 and agree >= 3) if preset == "BALANCED" else (score >= 38 and agree >= 4 and net_rr >= 1.5)
+        g_trig = True if kind == "MR" else vol_x >= 0.8
+        g_trap = ext_atr <= 2.5 and turn_cr >= 15 and not (d == "LONG" and reg["regime"] == "HIGH_VOL_REVERSAL" and kind == "BREAKOUT")
+        g_conf = score >= 20 and agree >= 3 and net_rr >= 1.35
 
         if not (g_loc and g_trig and g_trap and g_conf):
             supp += 1
@@ -192,7 +192,7 @@ def evaluate_swing(stock: dict, df: pd.DataFrame, nifty_roc63: float | None, reg
     return [x for x in (best_l, best_s) if x], supp
 
 
-def evaluate_intraday(stock: dict, df5: pd.DataFrame, reg: dict, preset: str) -> dict | None:
+def evaluate_intraday(stock: dict, df5: pd.DataFrame, reg: dict) -> dict | None:
     if df5 is None or len(df5) < 35:
         return None
     # Drop trailing zero-volume Yahoo closing ticks
@@ -245,7 +245,7 @@ def evaluate_intraday(stock: dict, df5: pd.DataFrame, reg: dict, preset: str) ->
     cost = S.indian_cost_frac("INTRADAY")
     net_rr = ((2.0 * risk) / px - cost) / (risk / px + cost)
     score = int(max(0, min(95, (25 if vol_x >= 1.4 else 15 if vol_x >= 1.0 else 5) + (25 if smc_r["bias"] == ("BULL" if d == "LONG" else "BEAR") else 5) + (20 if net_rr >= 1.4 else 5) + (15 if "Sweep" in strat else 10))))
-    if preset == "STRICT" and score < 45:
+    if score < 35:
         return None
     t2 = px + sgn * 2.0 * risk
     pdc = liq.get("pdc") or prev_c
@@ -266,7 +266,7 @@ def evaluate_intraday(stock: dict, df5: pd.DataFrame, reg: dict, preset: str) ->
 
 def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, pd.DataFrame],
                        macro_dfs: dict[str, pd.DataFrame], sector_dfs: dict[str, pd.DataFrame],
-                       preset: str = "STRICT", data_status: str = "LIVE") -> dict:
+                       data_status: str = "LIVE") -> dict:
     nifty_df = macro_dfs.get("nifty")
     vix_df = macro_dfs.get("vix")
     nifty_roc63 = float((nifty_df["close"].iloc[-1] / nifty_df["close"].iloc[-64] - 1) * 100) if nifty_df is not None and len(nifty_df) > 64 else None
@@ -339,7 +339,7 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         if df is None:
             continue
         m_tag, m_note = CO.sector_thesis(st["sector"], m_reads)
-        sigs, sup = evaluate_swing(st, df, nifty_roc63, classify_reg, preset, sec_rs_map.get(st["sector"]), m_tag, m_note)
+        sigs, sup = evaluate_swing(st, df, nifty_roc63, classify_reg, sec_rs_map.get(st["sector"]), m_tag, m_note)
         all_sw.extend(sigs)
         suppressed += sup
 
@@ -349,7 +349,7 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         st = UNIVERSE_MAP.get(sym)
         if not st:
             continue
-        sig = evaluate_intraday(st, df5, classify_reg, preset)
+        sig = evaluate_intraday(st, df5, classify_reg)
         if sig:
             intra_sigs.append(sig)
     intra_sigs.sort(key=lambda x: -x["score"])
@@ -362,7 +362,7 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
 
     return {
         "as_of": reg["as_of"],
-        "preset": preset,
+        "method": "UNIFIED_11_SKILL",
         "status": data_status,
         "scanned": len(stock_dfs),
         "adv": adv,

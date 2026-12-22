@@ -1,31 +1,36 @@
-# SwingTracker v2 — Pure Python NSE Signal, Swing Lab & IC Research Terminal
+# SwingTracker v3 — Pure Python NSE Signal, Swing Lab & 11-Skill Terminal
 
-A **100% Python** (`ThreadingHTTPServer` + `numpy` + `pandas` + `tzdata`) local market terminal combining:
+A **100% Python** (`ThreadingHTTPServer` + `numpy` + `pandas` + `tzdata`) local market workbench combining:
 
-- **[`heysanjeevv/market-lab`](https://github.com/heysanjeevv/market-lab)** — Pure-black Dark / Light visual design system (`Barlow Condensed` + `Inter` + `JetBrains Mono`), **Smart Money Displacement Flow**, **Sector Bubble Horizon Map** (`RUNNING` zone above Nifty 50), **Swing Lab Portfolio Equity Curve** (with shaded `CASH` bands when Nifty < 200-DMA), **TradingView `lightweight-charts` v4.2.0** SMC chart, circular **Score Ring (`/100`) Research Note**, 7-quarter combo bars+line, and Indian CNC transaction cost model.
-- **[`Jakeschincariol/day-trader-skill`](https://github.com/Jakeschincariol/day-trader-skill)** — Two-stage polite Yahoo scanning (`query2` → `query1` fallback), closed-bar intraday discipline, deterministic stop-first **Monte Carlo Time Machine**, whole-share position sizer, **SHA-fingerprinted Risk Gate (`PASS`/`BLOCK`)**, **explicit single-order `"yes"` approval**, and modular `SKILL.md` agent workflows.
-- **Prompts 1 & 2** — Objective Market Regime permissions, 3 Entry Precision methods (`Pullback`, `Breakout Retest`, `Confirmation`), Failed-Setup filters, 60-day **Macro Cross-Asset Correlations** (`DXY`, `USD/INR`, `Brent`, `Copper`, `Gold`, `S&P 500`, `US 10Y`, `India VIX`), **Trading Journal Intelligence**, and **9-Section Institutional Equity IC Memo** (with hard solvency veto, `>=35` score / `>=50` verdict weight guards, and zero fabrication).
+- **[`heysanjeevv/market-lab`](https://github.com/heysanjeevv/market-lab)** — Pure-black Dark / Light visual system (`Barlow Condensed` + `Inter` + `JetBrains Mono`), **Smart Money Displacement Flow**, **Sector Bubble Horizon Map**, **Swing Lab Equity Curve** (with shaded `CASH` bands when Nifty < 200-DMA), **TradingView `lightweight-charts` v4.2.0**, circular **Score Ring (`/100`) Research Note**, 7-quarter combo bars+line, and Indian CNC/MIS cost model.
+- **[`Jakeschincariol/day-trader-skill`](https://github.com/Jakeschincariol/day-trader-skill)** — **ALL 11 skills** adapted natively for Indian NSE equities (each in `skills/trader-*/` with `SKILL.md` + executable `run.py`), powering **ONE single unified research-backed pipeline** (**no `STRICT`/`BAL`/`RAW` mode toggles!**).
+- **Prompts 1 & 2** — Objective Market Regime permissions, 3 Entry Precision options, Failed-Setup filters, 60-day Macro Correlations (`DXY`, `USD/INR`, `Brent`, `Copper`, `Gold`, `S&P 500`, `US 10Y`, `India VIX`), **Autonomous Self-Paper-Trading Validation** (Forward + Walk-Forward), **Trading Journal Intelligence**, and **9-Section Institutional Equity IC Memo** (zero fabrication, hard solvency veto).
 
-> **Zero Node.js / Zero npm / Zero build step.** Uses only `numpy`, `pandas`, `tzdata`. No `flowtrendswip` code. Paper trading only — not SEBI-registered investment advice.
+---
+
+## The 11 Unified NSE Agent Skills (`skills/trader-*/`)
+
+| # | Skill | Job |
+| :-: | :--- | :--- |
+| 1 | `trader-scanner` | Two-stage Nifty 50/Next 50/F&O daily & 5m ORB/VWAP/SMC scan |
+| 2 | `trader-news` | NSE corporate announcements & Google News India RSS risk flags |
+| 3 | `trader-entry` | Strict closed-bar trigger check (ignores wicks & partial bars) |
+| 4 | `trader-exit` | Pre-entry stop & R-target planner (`atr:K`, `pct:X`, `or-mid`, `swing-low`) |
+| 5 | `trader-timemachine` | Seeded stop-first Monte Carlo replay vs break-even `1/(1+R)` |
+| 6 | `trader-budget` | Whole-share INR position sizer (risk cap, pos cap, cash buffer) |
+| 7 | `trader-risk` | Mechanical `PASS`/`BLOCK` + SHA-256 fingerprint |
+| 8 | `trader-broker` | Paper-only ticket requiring literal `"yes"` for ONE order |
+| 9 | `trader-alerts` | Price/Stop/Target + NSE opening bell & `15:15 IST` flat-by alerts |
+| 10 | `trader-analyst` | 9-section Institutional Equity IC Memo (`/100` + solvency veto) |
+| 11 | `trader-deals` | NSE Bulk & Block Deals tracker (India equivalent of `trader-pelosi`) |
 
 ---
 
 ## Quick Start
 
 ```powershell
-# Windows (or double-click run.bat)
 pip install -r requirements.txt
 python -m unittest discover -s tests -v
-python app.py
+python app.py                      # Open http://localhost:8820
+python auto_paper_cli.py --wf 60   # Headless auto-paper sync + 60d walk-forward proof
 ```
-
-Open **http://localhost:8820**.
-
----
-
-## Views
-1. **Smart Money & Picks:** Glowing displacement flow graph, Market Regime gate, Top Swing Longs, Intraday 5m Setups (`ORB 15m`, `VWAP`, `PDH/PDL Sweeps`), and Short/F&O Watchlist.
-2. **Sector Map & Macro:** Interactive bubble horizon chart relative to Nifty 50 (`Today / 1W / 1M / 3M`), breadth, clickable leaders, and 60-day macro correlation matrix + sector thesis alignment.
-3. **Swing Lab & Time Machine:** Portfolio equity curve vs Equal-Weight Universe vs Nifty 50 (shaded `CASH` bands), 13-strategy single-stock backtester with Indian CNC costs, and 5,000-path stop-first Monte Carlo Time Machine fan chart.
-4. **Stock Chart & Research Note Modal:** TradingView `lightweight-charts` candlestick chart (`1D` / `5m`) with SMC `BOS`/`CHoCH` markers, OB/FVG/PDH/PDL/Signal lines, 3 Entry Precision options, circular `/100` IC Score Ring, 7-quarter combo chart, Bear/Base/Bull valuation, and unverified AR checklist.
-5. **Risk & Journal:** Fingerprinted pre-trade risk gate, literal `"yes"` single-order approval ticket, CSV importer, and Trading Journal Intelligence Analyst.

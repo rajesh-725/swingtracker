@@ -1,4 +1,5 @@
-"""SwingTracker v2 — 100% Python Server (market-lab ThreadingHTTPServer + day-trader-skill pipeline).
+"""SwingTracker v3 — 100% Python (market-lab UI + ALL 11 day-trader-skill NSE skills).
+Single unified research-backed pipeline (no STRICT/BAL/RAW mode toggles).
 Run: python app.py   ->   http://localhost:8820"""
 import json
 import os
@@ -11,10 +12,14 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 
+from engine import alerts as AL
 from engine import auto_paper as AP
 from engine import backtest as BT
 from engine import correlations as CO
+from engine import deals as DL
+from engine import entry_exit as EE
 from engine import market as M
+from engine import news as NW
 from engine import pipeline as PL
 from engine import research as RS
 from engine import scanner as SC
@@ -27,9 +32,23 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 PORT = int(os.environ.get("SWINGTRACKER_PORT", "8820"))
 
+SKILLS_MANIFEST = [
+    {"step": 1, "id": "trader-scanner", "name": "Chart Scanner", "role": "Swing & 5m ORB/VWAP/SMC scan"},
+    {"step": 2, "id": "trader-news", "name": "News Monitor", "role": "NSE announcements & RSS risk flags"},
+    {"step": 3, "id": "trader-entry", "name": "Entry Timer", "role": "Closed-bar trigger check (no wicks)"},
+    {"step": 4, "id": "trader-exit", "name": "Exit Planner", "role": "Pre-entry stop & R-target math"},
+    {"step": 5, "id": "trader-timemachine", "name": "Time Machine", "role": "Stop-first Monte Carlo replay"},
+    {"step": 6, "id": "trader-budget", "name": "Position Sizer", "role": "Whole-share INR risk-capped sizing"},
+    {"step": 7, "id": "trader-risk", "name": "Risk Manager", "role": "PASS/BLOCK + SHA fingerprint"},
+    {"step": 8, "id": "trader-broker", "name": "Paper Ticket", "role": "Literal 'yes' single-order log"},
+    {"step": 9, "id": "trader-alerts", "name": "Price Alerts", "role": "Stop/target/15:15 IST flat-by"},
+    {"step": 10, "id": "trader-analyst", "name": "IC Analyst", "role": "9-section NSE equity research memo"},
+    {"step": 11, "id": "trader-deals", "name": "Bulk/Block Deals", "role": "NSE institutional deal disclosures"},
+]
+
 _LOCK = threading.Lock()
 _CTX: dict = {"ts": 0, "stocks": {}, "intra": {}, "macro": {}, "sectors": {}, "status": "BOOT"}
-_SCAN_CACHE: dict[str, dict] = {}
+_SCAN_CACHE: dict = {"ts": 0, "data": None}
 
 
 def _load_context(fresh: bool = False) -> dict:
@@ -44,65 +63,51 @@ def _load_context(fresh: bool = False) -> dict:
         f_sec = {ex.submit(M.fetch_bars, s["yahoo"], "1d", "1y", fresh): s["name"] for s in SECTORS}
         f_stk = {ex.submit(M.fetch_bars, u["symbol"], "1d", "2y", fresh): u["symbol"] for u in UNIVERSE}
         for f, k in f_mac.items():
-            try:
-                df, _src = f.result()
-                macro_dfs[k] = df
-            except Exception:
-                pass
+            try: macro_dfs[k], _ = f.result()
+            except Exception: pass
         for f, k in f_sec.items():
-            try:
-                df, _src = f.result()
-                sec_dfs[k] = df
-            except Exception:
-                pass
+            try: sec_dfs[k], _ = f.result()
+            except Exception: pass
         for f in as_completed(f_stk):
             sym = f_stk[f]
             try:
                 df, src = f.result()
                 if len(df) >= 60:
                     stock_dfs[sym] = df
-                    if src == "LIVE":
-                        live_n += 1
+                    if src == "LIVE": live_n += 1
             except Exception:
                 pass
 
-    # Intraday 5m scan for top 18 most active stocks (day-trader-skill Stage 2 pattern)
     heat = []
     for sym, df in stock_dfs.items():
-        if len(df) < 21:
-            continue
+        if len(df) < 21: continue
         mv = abs(float(df["close"].iloc[-1] / df["close"].iloc[-2] - 1)) * 100
         vx = float(df["volume"].iloc[-1] / max(1.0, df["volume"].iloc[-20:].mean()))
         heat.append((mv + vx * 0.8, sym))
     heat.sort(reverse=True)
-    top_syms = [s for _, s in heat[:18]]
     with ThreadPoolExecutor(max_workers=6) as ex:
-        f_in = {ex.submit(M.fetch_bars, s, "5m", "10d", fresh): s for s in top_syms}
+        f_in = {ex.submit(M.fetch_bars, s, "5m", "10d", fresh): s for _, s in heat[:18]}
         for f, s in f_in.items():
             try:
                 df5, _ = f.result()
-                if len(df5) >= 35:
-                    intra_dfs[s] = df5
+                if len(df5) >= 35: intra_dfs[s] = df5
             except Exception:
                 pass
 
     status = "OFFLINE" if not stock_dfs else "LIVE" if live_n > len(stock_dfs) * 0.4 else "CACHE"
     with _LOCK:
         _CTX.update(ts=time.time(), stocks=stock_dfs, intra=intra_dfs, macro=macro_dfs, sectors=sec_dfs, status=status)
-        _SCAN_CACHE.clear()
+        _SCAN_CACHE["data"] = None
         return _CTX
 
 
-def _get_scan(preset: str = "STRICT", fresh: bool = False) -> dict:
-    preset = preset.upper()
-    if preset not in ("STRICT", "BALANCED", "RAW"):
-        preset = "STRICT"
+def _get_scan(fresh: bool = False) -> dict:
     ctx = _load_context(fresh)
-    if not fresh and preset in _SCAN_CACHE:
-        return _SCAN_CACHE[preset]
-    data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], preset, ctx["status"])
-    _SCAN_CACHE[preset] = data
-    # Autonomously paper-trade every generated Long/Short signal for honest validation
+    if not fresh and _SCAN_CACHE["data"] is not None:
+        return _SCAN_CACHE["data"]
+    data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], ctx["status"])
+    _SCAN_CACHE["data"] = data
+    _SCAN_CACHE["ts"] = time.time()
     try:
         AP.sync_from_scan(data, ctx["stocks"], ctx["intra"])
     except Exception:
@@ -110,30 +115,33 @@ def _get_scan(preset: str = "STRICT", fresh: bool = False) -> dict:
     return data
 
 
-def _sync_all_presets(fresh: bool = True) -> dict:
+def _sync_unified(fresh: bool = True) -> dict:
     ctx = _load_context(fresh)
-    summary = {}
-    for p in ("STRICT", "BALANCED", "RAW"):
-        data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], p, ctx["status"])
-        _SCAN_CACHE[p] = data
-        summary[p] = AP.sync_from_scan(data, ctx["stocks"], ctx["intra"])
-    return {"ok": True, "synced": summary, "validation": AP.get_validation_summary()}
+    data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], ctx["status"])
+    _SCAN_CACHE["data"] = data
+    st = AP.sync_from_scan(data, ctx["stocks"], ctx["intra"])
+    return {"ok": True, "synced": st, "validation": AP.get_validation_summary()}
+
+
+def _ltp_map() -> dict[str, float]:
+    ctx = _CTX
+    return {sym: float(df["close"].iloc[-1]) for sym, df in ctx["stocks"].items() if len(df)}
 
 
 def _auto_paper_daemon():
-    """Lightweight background loop: syncs & marks-to-market every 30m during NSE session (09:20-15:40 IST)."""
     while True:
         time.sleep(1800)
         try:
             t = M.now_ist()
             mins = t.hour * 60 + t.minute
             if t.weekday() < 5 and 560 <= mins <= 940:
-                _sync_all_presets(fresh=True)
+                _sync_unified(fresh=True)
+                AL.evaluate_alerts(_ltp_map())
         except Exception:
             pass
 
 
-def _stock_detail(sym: str, tf: str = "1d", preset: str = "STRICT") -> dict:
+def _stock_detail(sym: str, tf: str = "1d") -> dict:
     sym = sym.upper().replace(".NS", "").strip()
     ctx = _load_context(False)
     daily = ctx["stocks"].get(sym)
@@ -152,25 +160,23 @@ def _stock_detail(sym: str, tf: str = "1d", preset: str = "STRICT") -> dict:
                 "low": round(float(r.low), 2), "close": round(float(r.close), 2), "volume": int(r.volume)}
                for t, r in d.iterrows()]
     c = d["close"].to_numpy(dtype=float)
-    e20 = S.ema(c, 20)
-    s50 = S.sma(c, 50)
-    s200 = S.sma(c, 200)
     ma = lambda arr: [{"time": int(t.timestamp()), "value": round(float(v), 2)} for t, v in zip(d.index, arr) if pd.notna(v)]
     smc_r = SMC.read(d, 2, is_intra)
 
     meta = UNIVERSE_MAP.get(sym, {"symbol": sym, "name": sym, "sector": "Equities", "basic": "Equities", "tier": "FNO"})
-    sc = _get_scan(preset, False)
+    sc = _get_scan(False)
     sig = next((x for x in (sc["swing_longs"] + sc["swing_shorts"] + sc["intraday"]) if x["symbol"] == sym), None)
     if sig is None and not is_intra:
-        sigs, _ = SC.evaluate_swing(meta, daily, sc["nifty_perf"]["m3"], sc["regime"], "RAW", None, "NEUTRAL", "Chart inspect")
+        sigs, _ = SC.evaluate_swing(meta, daily, sc["nifty_perf"]["m3"], sc["regime"], None, "NEUTRAL", "Chart inspect")
         sig = sigs[0] if sigs else None
     elif sig is None and is_intra:
-        sig = SC.evaluate_intraday(meta, df, sc["regime"], "RAW")
+        sig = SC.evaluate_intraday(meta, df, sc["regime"])
 
+    entry_chk = EE.check_entry(df, sym, "orb" if is_intra else "level", float(d["high"].iloc[-21:-1].max()) if (not is_intra and len(d) > 22) else None)
     return {
         "symbol": sym, "name": meta["name"], "sector": meta["sector"], "tf": tf,
-        "candles": candles, "ema20": ma(e20), "sma50": ma(s50), "sma200": ma(s200),
-        "smc": smc_r, "signal": sig,
+        "candles": candles, "ema20": ma(S.ema(c, 20)), "sma50": ma(S.sma(c, 50)), "sma200": ma(S.sma(c, 200)),
+        "smc": smc_r, "signal": sig, "entry_check": entry_chk,
     }
 
 
@@ -207,22 +213,35 @@ class Handler(SimpleHTTPRequestHandler):
         p = u.path
         try:
             if p == "/api/health":
-                return self._send_json({"ok": True, "engine": "python", "status": _CTX["status"], "time": M.now_ist().isoformat()[:19]})
+                return self._send_json({"ok": True, "engine": "python", "method": "UNIFIED_11_SKILL", "skills": len(SKILLS_MANIFEST), "status": _CTX["status"], "time": M.now_ist().isoformat()[:19]})
+            if p == "/api/skills":
+                return self._send_json({"skills": SKILLS_MANIFEST})
             if p == "/api/universe":
                 return self._send_json({"stocks": UNIVERSE})
             if p == "/api/scan":
-                return self._send_json(_get_scan(qs.get("preset", ["STRICT"])[0], qs.get("fresh", ["0"])[0] == "1"))
+                return self._send_json(_get_scan(qs.get("fresh", ["0"])[0] == "1"))
             if p.startswith("/api/stock/"):
-                sym = unquote(p.split("/api/stock/")[1])
-                return self._send_json(_stock_detail(sym, qs.get("tf", ["1d"])[0], qs.get("preset", ["STRICT"])[0]))
+                return self._send_json(_stock_detail(unquote(p.split("/api/stock/")[1]), qs.get("tf", ["1d"])[0]))
+            if p.startswith("/api/news/"):
+                sym = unquote(p.split("/api/news/")[1]).upper()
+                meta = UNIVERSE_MAP.get(sym, {})
+                return self._send_json(NW.fetch_symbol_news(sym, meta.get("name"), fresh=qs.get("fresh", ["0"])[0] == "1"))
+            if p.startswith("/api/entry/"):
+                sym = unquote(p.split("/api/entry/")[1]).upper()
+                setup = qs.get("setup", ["orb"])[0]
+                lvl = float(qs["level"][0]) if "level" in qs else None
+                df, _ = M.fetch_bars(sym, "1d" if setup == "level" else "5m", "3mo" if setup == "level" else "10d", False)
+                return self._send_json(EE.check_entry(df, sym, setup, lvl))
+            if p == "/api/deals":
+                return self._send_json(DL.fetch_deals(qs.get("fresh", ["0"])[0] == "1"))
+            if p == "/api/alerts":
+                return self._send_json(AL.evaluate_alerts(_ltp_map()))
             if p == "/api/correlations":
                 ctx = _load_context(qs.get("fresh", ["0"])[0] == "1")
                 return self._send_json(CO.full_matrix(ctx["macro"], ctx["sectors"]))
             if p == "/api/swing-lab":
                 ctx = _load_context(False)
-                strat = qs.get("strategy", ["Pullback to 20 EMA"])[0]
-                ex = qs.get("exit", ["rr3_40"])[0]
-                return self._send_json(BT.portfolio_equity_curve(ctx["stocks"], ctx["macro"].get("nifty"), strat, ex))
+                return self._send_json(BT.portfolio_equity_curve(ctx["stocks"], ctx["macro"].get("nifty"), qs.get("strategy", ["Pullback to 20 EMA"])[0], qs.get("exit", ["rr3_40"])[0]))
             if p.startswith("/api/backtest/"):
                 sym = unquote(p.split("/api/backtest/")[1]).upper()
                 df, _ = M.fetch_bars(sym, "1d", "5y", False)
@@ -233,8 +252,7 @@ class Handler(SimpleHTTPRequestHandler):
                 df = ctx["stocks"].get(sym)
                 if df is None:
                     df, _ = M.fetch_bars(sym, "1d", "2y", False)
-                m_reads = CO.macro_readings(ctx["macro"])
-                return self._send_json(RS.build_memo(sym, df, ctx["macro"].get("nifty"), m_reads, ctx["stocks"], qs.get("fresh", ["0"])[0] == "1"))
+                return self._send_json(RS.build_memo(sym, df, ctx["macro"].get("nifty"), CO.macro_readings(ctx["macro"]), ctx["stocks"], qs.get("fresh", ["0"])[0] == "1"))
             if p == "/api/journal":
                 trades = PL.load_trades()
                 return self._send_json({"trades": trades, "intel": PL.intelligence(trades), "config": PL.load_config()})
@@ -249,13 +267,18 @@ class Handler(SimpleHTTPRequestHandler):
         p = u.path
         try:
             body = self._read_body()
+            if p == "/api/exit-plan":
+                sym = str(body["symbol"]).upper()
+                hor = str(body.get("horizon", "SWING")).upper()
+                df, _ = M.fetch_bars(sym, "5m" if hor == "INTRADAY" else "1d", "15d" if hor == "INTRADAY" else "1y", False)
+                return self._send_json(EE.plan_exit(float(body["entry"]), str(body.get("direction", "LONG")), str(body.get("stop_rule", "atr:1.5")), str(body.get("target_rule", "2R")), df=df, horizon=hor))
             if p == "/api/timemachine":
                 sym = str(body["symbol"]).upper().replace(".NS", "")
                 hor = str(body.get("horizon", "SWING")).upper()
                 df, _ = M.fetch_bars(sym, "5m" if hor == "INTRADAY" else "1d", "60d" if hor == "INTRADAY" else "2y", False)
-                return self._send_json(TM.run(df, sym, hor, str(body.get("direction", "LONG")).upper(),
-                                              float(body["entry"]), float(body["stop"]), float(body["target"]),
-                                              int(body.get("replays", 5000)), int(body.get("seed", 19))))
+                return self._send_json(TM.run(df, sym, hor, str(body.get("direction", "LONG")).upper(), float(body["entry"]), float(body["stop"]), float(body["target"]), int(body.get("replays", 5000)), int(body.get("seed", 19))))
+            if p == "/api/alerts":
+                return self._send_json(AL.add_alert(str(body["symbol"]), str(body["condition"]), float(body["price"]), str(body.get("note", ""))))
             if p == "/api/risk/config":
                 return self._send_json(PL.save_config(body))
             if p == "/api/risk/check":
@@ -269,27 +292,26 @@ class Handler(SimpleHTTPRequestHandler):
             if p == "/api/journal/import":
                 return self._send_json({"ok": True, "imported": PL.import_csv(str(body.get("csv", "")))})
             if p == "/api/validation/sync":
-                return self._send_json(_sync_all_presets(bool(body.get("fresh", True))))
+                return self._send_json(_sync_unified(bool(body.get("fresh", True))))
             if p == "/api/validation/walk-forward":
                 ctx = _load_context(False)
-                days = int(body.get("days", 60))
-                preset = str(body.get("preset", "BALANCED")).upper()
-                return self._send_json(AP.run_walk_forward(ctx["stocks"], ctx["macro"], days, preset))
+                return self._send_json(AP.run_walk_forward(ctx["stocks"], ctx["macro"], int(body.get("days", 60))))
             return self._send_json({"error": "Not found"}, 404)
         except Exception as e:
             return self._send_json({"error": str(e)}, 400)
 
     def do_DELETE(self):
         if self.path.startswith("/api/journal/"):
-            tid = unquote(self.path.split("/api/journal/")[1])
-            return self._send_json({"ok": PL.delete_trade(tid)})
+            return self._send_json({"ok": PL.delete_trade(unquote(self.path.split("/api/journal/")[1]))})
+        if self.path.startswith("/api/alerts/"):
+            return self._send_json({"ok": AL.delete_alert(unquote(self.path.split("/api/alerts/")[1]))})
         return self._send_json({"error": "Not found"}, 404)
 
 
 def main():
     threading.Thread(target=_auto_paper_daemon, daemon=True).start()
-    print(f"SwingTracker v2 (Python + market-lab UI + day-trader-skill pipeline) -> http://localhost:{PORT}")
-    print("Auto-paper validation enabled (syncs STRICT/BALANCED/RAW Long & Short signals every 30m in NSE hours).")
+    print(f"SwingTracker v3 (100% Python + market-lab UI + 11 NSE Agent Skills) -> http://localhost:{PORT}")
+    print("Single unified research-backed pipeline (no STRICT/BAL/RAW toggles). Auto-paper sync runs every 30m in NSE hours.")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

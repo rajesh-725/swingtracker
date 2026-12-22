@@ -2,9 +2,9 @@
 (() => {
   const S = {
     tab: "smart",
-    preset: "STRICT",
     horizon: "today",
     scan: null,
+    skills: [],
     universe: [],
     corr: null,
     tvChart: null,
@@ -79,14 +79,6 @@
   }
   document.querySelectorAll("#mainNav button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 
-  // Presets
-  document.querySelectorAll("#presetSeg button").forEach((b) => {
-    b.onclick = () => {
-      S.preset = b.dataset.preset;
-      document.querySelectorAll("#presetSeg button").forEach((x) => x.classList.toggle("on", x === b));
-      loadScan(false);
-    };
-  });
   $("refreshBtn").onclick = () => loadScan(true);
 
   // Search
@@ -104,7 +96,7 @@
   async function loadScan(fresh = false) {
     try {
       if (!S.scan) $("boot").hidden = false;
-      S.scan = await apiGet(`/api/scan?preset=${S.preset}${fresh ? "&fresh=1" : ""}`);
+      S.scan = await apiGet(`/api/scan${fresh ? "?fresh=1" : ""}`);
       $("boot").hidden = true;
       tickClock();
       showTab(S.tab);
@@ -221,6 +213,11 @@
 
     const el = $("tab-smart");
     el.innerHTML = `
+      <div class="card" style="margin-bottom:12px;padding:10px 14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <span class="h" style="margin-right:6px">11-SKILL PIPELINE</span>
+        ${["1 Scan", "2 News", "3 Entry", "4 Exit", "5 Time Machine", "6 Size", "7 Risk", "8 Approve (yes)", "9 Alerts", "10 IC Analyst", "11 Bulk/Block Deals"].map((l) => `<span class="pill blue">${l}</span>`).join('<span class="muted" style="font-size:10px">→</span>')}
+      </div>
+
       <div class="regime-bar">
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -280,21 +277,21 @@
 
       <div class="sec-head">
         <h2>TOP SWING <span>LONGS</span> (${s.swing_longs.length})</h2>
-        <span class="muted" style="font-size:12px">4-Gate Filtered · Preset: <b>${s.preset}</b> · Cost-adjusted CNC R:R</span>
+        <span class="muted" style="font-size:12px">Unified 11-Skill Pipeline · Cost-adjusted CNC R:R</span>
       </div>
-      ${s.swing_longs.length ? `<div class="sig-grid">${s.swing_longs.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No swing longs cleared all <b>${s.preset}</b> gates under <b>${r.regime}</b>. Try switching to <b>BAL</b> or <b>RAW</b>.</div>`}
+      ${s.swing_longs.length ? `<div class="sig-grid">${s.swing_longs.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No swing longs cleared the unified pipeline under <b>${r.regime}</b>.</div>`}
 
       <div class="sec-head">
         <h2>BEST INTRADAY <span>5M SETUPS</span> (${s.intraday.length})</h2>
         <span class="muted" style="font-size:12px">Closed-bar ORB 15m · VWAP Pullback · PDH/PDL Liquidity Sweeps</span>
       </div>
-      ${s.intraday.length ? `<div class="sig-grid">${s.intraday.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No 5m intraday setups passed <b>${s.preset}</b> right now.</div>`}
+      ${s.intraday.length ? `<div class="sig-grid">${s.intraday.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No 5m intraday setups passed the unified pipeline right now.</div>`}
 
       <div class="sec-head">
         <h2>SHORT / F&amp;O <span class="down">WATCHLIST</span> (${s.swing_shorts.length})</h2>
         <span class="muted" style="font-size:12px">Use Futures / Options — CNC delivery cannot short</span>
       </div>
-      ${s.swing_shorts.length ? `<div class="sig-grid">${s.swing_shorts.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No bearish breakdown setups qualified under <b>${s.preset}</b>.</div>`}
+      ${s.swing_shorts.length ? `<div class="sig-grid">${s.swing_shorts.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No bearish breakdown setups qualified right now.</div>`}
     `;
     drawSmartMoney();
     bindSignalCards(el, allSigs);
@@ -541,9 +538,10 @@
     const modal = $("stockModal"), body = $("modalBody");
     modal.hidden = false;
     body.innerHTML = `<div class="boot"><div class="spin"></div>Loading ${sym} (${tf}) chart &amp; Research Note...</div>`;
-    const [det, memo] = await Promise.all([
-      apiGet(`/api/stock/${encodeURIComponent(sym)}?tf=${tf}&preset=${S.preset}`),
+    const [det, memo, newsData] = await Promise.all([
+      apiGet(`/api/stock/${encodeURIComponent(sym)}?tf=${tf}`),
       apiGet(`/api/research/${encodeURIComponent(sym)}`),
+      apiGet(`/api/news/${encodeURIComponent(sym)}`).catch(() => ({ items: [], risk_flag: false })),
     ]);
 
     const ringColor = memo.total == null ? "#64748b" : memo.total >= 70 ? "#22c55e" : memo.total >= 55 ? "#f59e0b" : "#f43f5e";
@@ -659,6 +657,22 @@
               ${memo.valuation.map((v) => `<tr><td><b>${v.scenario}</b></td><td>${v.pe ? v.pe + "×" : "—"}</td><td>${fmtInr(v.value, 1)}</td><td class="${cls(v.upside)}">${pct(v.upside, 1)}</td></tr>`).join("")}
             </tbody></table>
             <div class="muted" style="font-size:10.5px;margin-top:8px"><b>Unverified (AR needed):</b> ${memo.unverified.join(" · ")}</div>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px">
+          <div class="card">
+            <div class="h">trader-news · Headlines &amp; NSE Filings ${newsData.risk_flag ? '<span class="pill down">RISK EVENT</span>' : ""}</div>
+            <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+              ${(newsData.items || []).slice(0, 5).map((n) => `<div style="font-size:11.5px;border-bottom:1px solid var(--line);padding-bottom:5px"><span class="pill ${n.tags.includes("RISK") || n.tags.includes("REGULATORY") ? "down" : "blue"}">${n.tags[0]}</span> <b style="color:var(--ink)">${n.title}</b><div class="muted" style="font-size:10px">${n.source} · ${n.time}</div></div>`).join("") || '<div class="muted" style="font-size:11px">No recent headlines loaded.</div>'}
+            </div>
+          </div>
+          <div class="card">
+            <div class="h">trader-entry · Closed-Bar Check</div>
+            <div style="margin-top:8px;font-size:12px">
+              <span class="pill ${det.entry_check?.status === "triggered" ? "up" : "amber"}">${(det.entry_check?.status || "waiting").toUpperCase()}</span>
+              <p style="margin:6px 0 0;color:var(--ink2)">${det.entry_check?.reason || "Waiting for completed bar close."}</p>
+            </div>
           </div>
         </div>
       </div>
@@ -802,13 +816,12 @@
           <b>${ov.verdict_msg}</b>
         </div>
         <div class="muted" style="font-size:11.5px;margin-top:4px">
-          Every Long &amp; Short signal generated across <b>STRICT</b>, <b>BALANCED</b>, and <b>RAW</b> is auto-paper-traded at ₹1,00,000 standardized notional with conservative <b>stop-first</b>, <b>gap-through-stop</b>, and full <b>Indian transaction costs</b>. Report auto-saved to <code>data/journal/auto-paper-validation.md</code>.
+          Every Long &amp; Short signal from the single <b>Unified 11-Skill Method</b> is auto-paper-traded at ₹1,00,000 standardized notional with conservative <b>stop-first</b>, <b>gap-through-stop</b>, and full <b>Indian transaction costs</b>. Report auto-saved to <code>data/journal/auto-paper-validation.md</code>.
         </div>
         ${statsGrid(ov)}
       </div>
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px">
-        ${brkTable("Forward · By Preset", d.by_preset)}
         ${brkTable("Forward · Long vs Short", d.by_direction)}
         ${brkTable("Forward · Swing vs Intraday", d.by_horizon)}
         ${brkTable("Forward · By Strategy", d.by_strategy)}
@@ -822,11 +835,6 @@
             <option value="60" selected>Last 60 days</option>
             <option value="90">Last 90 days</option>
           </select>
-          <select id="wfPreset" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
-            <option value="STRICT">STRICT</option>
-            <option value="BALANCED" selected>BALANCED</option>
-            <option value="RAW">RAW</option>
-          </select>
           <button class="btn-up" id="runWfBtn">Run Walk-Forward Replay</button>
         </div>
       </div>
@@ -836,7 +844,7 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             ${gradePill(wf.overall)}
             <b>${wf.overall.verdict_msg}</b>
-            <span class="mono muted" style="font-size:11px">(${wf.from_date} → ${wf.to_date} · ${wf.preset} · Day i close → Day i+1 open)</span>
+            <span class="mono muted" style="font-size:11px">(${wf.from_date} → ${wf.to_date} · Unified Method · Day i close → Day i+1 open)</span>
           </div>
           ${statsGrid(wf.overall)}
           ${curveSvg(wf.curve)}
@@ -850,14 +858,14 @@
 
       <div class="sec-head"><h2>LIVE OPEN <span class="up">FORWARD PAPER TRADES</span> (${d.open_trades.length})</h2></div>
       <div class="card"><div class="tw"><table class="tbl">
-        <thead><tr><th>Date</th><th>Preset</th><th>Symbol</th><th>Hor</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>LTP</th><th>MFE / MAE</th><th>MTM P&amp;L</th><th>R</th></tr></thead>
-        <tbody>${d.open_trades.map((t) => `<tr><td>${t.signal_date.slice(0, 10)}</td><td>${t.preset}</td><td><b class="sym-link" data-sym="${t.symbol}" style="cursor:pointer">${t.symbol}</b></td><td>${t.horizon.slice(0, 3)}</td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.current_price}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</td></tr>`).join("") || `<tr><td colspan="13" class="muted" style="text-align:center;padding:16px">No open forward paper trades yet. Click Sync All Presets Now.</td></tr>`}</tbody>
+        <thead><tr><th>Date</th><th>Symbol</th><th>Hor</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>LTP</th><th>MFE / MAE</th><th>MTM P&amp;L</th><th>R</th></tr></thead>
+        <tbody>${d.open_trades.map((t) => `<tr><td>${t.signal_date.slice(0, 10)}</td><td><b class="sym-link" data-sym="${t.symbol}" style="cursor:pointer">${t.symbol}</b></td><td>${t.horizon.slice(0, 3)}</td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.current_price}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</td></tr>`).join("") || `<tr><td colspan="12" class="muted" style="text-align:center;padding:16px">No open forward paper trades yet. Click Sync Now.</td></tr>`}</tbody>
       </table></div></div>
 
       <div class="sec-head"><h2>CLOSED <span class="muted">FORWARD PAPER LOG</span> (${d.closed_trades.length})</h2></div>
       <div class="card"><div class="tw"><table class="tbl">
-        <thead><tr><th>In → Out</th><th>Preset</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Exit</th><th>Reason</th><th>MFE / MAE</th><th>Net P&amp;L</th><th>R</th></tr></thead>
-        <tbody>${d.closed_trades.map((t) => `<tr><td>${t.signal_date.slice(5, 10)} → ${(t.exit_date || "").slice(5, 10)}</td><td>${t.preset}</td><td><b>${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td>${t.exit_price}</td><td class="muted">${t.exit_reason}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</b></td></tr>`).join("") || `<tr><td colspan="11" class="muted" style="text-align:center;padding:16px">Forward trades will automatically resolve here as new bars print after entry.</td></tr>`}</tbody>
+        <thead><tr><th>In → Out</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Exit</th><th>Reason</th><th>MFE / MAE</th><th>Net P&amp;L</th><th>R</th></tr></thead>
+        <tbody>${d.closed_trades.map((t) => `<tr><td>${t.signal_date.slice(5, 10)} → ${(t.exit_date || "").slice(5, 10)}</td><td><b>${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td>${t.exit_price}</td><td class="muted">${t.exit_reason}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</b></td></tr>`).join("") || `<tr><td colspan="10" class="muted" style="text-align:center;padding:16px">Forward trades will automatically resolve here as new bars print after entry.</td></tr>`}</tbody>
       </table></div></div>
     `;
 
@@ -866,24 +874,28 @@
       $("syncValBtn").disabled = true; $("syncValBtn").textContent = "Syncing...";
       try {
         const res = await apiPost("/api/validation/sync", { fresh: true });
-        toast(`Synced! STRICT +${res.synced.STRICT.added} / BAL +${res.synced.BALANCED.added} / RAW +${res.synced.RAW.added}`, "ok");
+        toast(`Synced unified ledger: +${res.synced.added} new, ${res.synced.resolved} resolved`, "ok");
         renderValidation();
       } catch (e) { toast(e.message, "err"); renderValidation(); }
     };
     $("runWfBtn").onclick = async () => {
       $("runWfBtn").disabled = true; $("runWfBtn").textContent = "Replaying...";
       try {
-        await apiPost("/api/validation/walk-forward", { days: +$("wfDays").value, preset: $("wfPreset").value });
+        await apiPost("/api/validation/walk-forward", { days: +$("wfDays").value });
         toast("Walk-forward out-of-sample replay complete!", "ok");
         renderValidation();
       } catch (e) { toast(e.message, "err"); renderValidation(); }
     };
   }
 
-  // ===================== 7. RISK PIPELINE & JOURNAL INTELLIGENCE =====================
+  // ===================== 7. RISK PIPELINE, ALERTS, DEALS & JOURNAL INTELLIGENCE =====================
   async function renderJournal() {
     const el = $("tab-journal");
-    const d = await apiGet("/api/journal");
+    const [d, al, dl] = await Promise.all([
+      apiGet("/api/journal"),
+      apiGet("/api/alerts").catch(() => ({ alerts: [], session_alerts: [] })),
+      apiGet("/api/deals").catch(() => ({ bulk: [], block: [], note: "Unavailable" })),
+    ]);
     const intel = d.intel, cfg = d.config;
     el.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
@@ -921,7 +933,37 @@ RELIANCE,LONG,SWING,20-Day Breakout,1280,1245,1350,1342,20,2026-12-10,10</textar
         <div class="tw"><table class="tbl"><thead><tr><th>Date</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>Qty</th><th>P&amp;L</th><th>R</th><th>Action</th></tr></thead><tbody>
           ${d.trades.map((t) => `<tr><td>${t.date}</td><td><b>${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.qty}</td><td class="${cls(t.pnl_inr)}">${t.status === "CLOSED" ? fmtInr(t.pnl_inr) : "OPEN"}</td><td>${t.status === "CLOSED" ? t.r_mult + "R" : "—"}</td><td>${t.status === "OPEN" ? `<button class="btn-ghost" data-close="${t.id}" data-tp="${t.target}">Close</button>` : ""} <button class="btn-ghost" data-del="${t.id}">✕</button></td></tr>`).join("") || `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px">No paper trades logged yet.</td></tr>`}
         </tbody></table></div>
+      </div>
+
+      <div class="lab-grid" style="margin-top:12px">
+        <div class="card">
+          <div class="h">trader-alerts · Price, Stop, Target &amp; 15:15 IST Alerts</div>
+          ${(al.session_alerts || []).map((s) => `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--amber-bg);color:var(--amber);font-size:11px">${s}</div>`).join("")}
+          <div class="form-row" style="margin-top:8px">
+            <div><label>Symbol</label><input id="alSym" placeholder="TCS"/></div>
+            <div><label>Cond</label><select id="alCond"><option value="ABOVE">ABOVE</option><option value="BELOW">BELOW</option><option value="STOP">STOP</option><option value="TARGET">TARGET</option></select></div>
+            <div><label>Price ₹</label><input id="alPx" type="number" step="0.1" placeholder="4000"/></div>
+          </div>
+          <button class="btn-up" id="addAlBtn" style="margin-top:8px;width:100%">Add Alert</button>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
+            ${(al.alerts || []).map((a) => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;border-bottom:1px solid var(--line);padding:4px 0"><span><span class="pill ${a.status === "TRIGGERED" ? "up" : "blue"}">${a.status}</span> <b>${a.symbol}</b> ${a.condition} <span class="mono">₹${a.price}</span></span><button class="btn-ghost" data-del-al="${a.id}">✕</button></div>`).join("") || `<div class="muted" style="font-size:11px">No active alerts yet.</div>`}
+          </div>
+        </div>
+        <div class="card">
+          <div class="h">trader-deals · NSE Bulk &amp; Block Deals (India trader-pelosi)</div>
+          <div class="muted" style="font-size:10.5px;margin:4px 0 8px">${dl.note || ""}</div>
+          <div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Side</th><th>Client</th><th>Qty</th><th>Price</th></tr></thead><tbody>
+            ${[...(dl.bulk || []), ...(dl.block || [])].slice(0, 8).map((x) => `<tr><td><b>${x.symbol}</b></td><td><span class="pill ${x.side === "BUY" ? "up" : "down"}">${x.side}</span></td><td style="font-family:Inter">${x.client}</td><td>${x.qty}</td><td>${x.price}</td></tr>`).join("") || `<tr><td colspan="5" class="muted" style="text-align:center;padding:12px">No NSE deal rows right now.</td></tr>`}
+          </tbody></table></div>
+        </div>
       </div>`;
+
+    $("addAlBtn").onclick = async () => {
+      if (!$("alSym").value || !$("alPx").value) return;
+      await apiPost("/api/alerts", { symbol: $("alSym").value, condition: $("alCond").value, price: +$("alPx").value });
+      toast("Alert added.", "ok"); renderJournal();
+    };
+    el.querySelectorAll("[data-del-al]").forEach((b) => (b.onclick = async () => { await fetch(`/api/alerts/${encodeURIComponent(b.dataset.delAl)}`, { method: "DELETE" }); renderJournal(); }));
 
     $("saveCfg").onclick = async () => {
       await apiPost("/api/risk/config", { ...cfg, capital_inr: +$("cCap").value, max_risk_pct: +$("cRisk").value, max_daily_loss_pct: +$("cDay").value, max_position_pct: +$("cPos").value, cash_buffer_pct: +$("cBuf").value, min_rr: +$("cRr").value });

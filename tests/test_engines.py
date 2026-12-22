@@ -4,8 +4,12 @@ from datetime import datetime, timedelta, timezone
 import math
 import pandas as pd
 
+from pathlib import Path
+from engine import alerts as AL
 from engine import auto_paper as AP
 from engine import backtest as BT
+from engine import entry_exit as EE
+from engine import news as NW
 from engine import pipeline as PL
 from engine import regime as RG
 from engine import smc as SMC
@@ -87,7 +91,7 @@ class TestSwingTrackerV2(unittest.TestCase):
             "stop": 95.0, "t1": 107.5, "t2": 110.0, "score": 60,
         }
         # Bar hits BOTH stop (94) and target (112) => MUST exit at stop (conservative!)
-        t1 = AP._init_paper_trade(sig, "STRICT")
+        t1 = AP._init_paper_trade(sig)
         bars_both = pd.DataFrame(
             [(datetime(2026, 12, 2, tzinfo=timezone.utc), 100.0, 112.0, 94.0, 108.0, 10000)],
             columns=["dt", "open", "high", "low", "close", "volume"],
@@ -99,7 +103,7 @@ class TestSwingTrackerV2(unittest.TestCase):
         self.assertLess(t1["pnl_inr"], 0)
 
         # Bar gaps below stop (open=92) => MUST exit at 92, NOT idealized 95!
-        t2 = AP._init_paper_trade(sig, "STRICT")
+        t2 = AP._init_paper_trade(sig)
         bars_gap = pd.DataFrame(
             [(datetime(2026, 12, 2, tzinfo=timezone.utc), 92.0, 98.0, 91.0, 97.0, 10000)],
             columns=["dt", "open", "high", "low", "close", "volume"],
@@ -111,6 +115,24 @@ class TestSwingTrackerV2(unittest.TestCase):
         # Small sample must report ACCUMULATING (never fake VALIDATED!)
         st = AP.compute_stats([t1, t2])
         self.assertEqual(st["grade"], "ACCUMULATING")
+
+    def test_all_11_skills_present_and_engines_work(self):
+        skills_dir = Path(__file__).resolve().parent.parent / "skills"
+        found = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
+        self.assertEqual(len(found), 11)
+        for s in found:
+            self.assertTrue((skills_dir / s / "SKILL.md").exists(), s)
+            self.assertTrue((skills_dir / s / "run.py").exists(), s)
+
+        # Entry & Exit planner checks
+        df = make_bars(60, 1000, 1.5, swing_amp=4.0)
+        ec = EE.check_entry(df, "TEST", setup="level", level=float(df["close"].iloc[-1]) - 5)
+        self.assertEqual(ec["status"], "triggered")
+        ep = EE.plan_exit(1050.0, "LONG", "atr:1.5", "2R", df=df, horizon="SWING")
+        self.assertLess(ep["stop"], 1050.0)
+        self.assertGreater(ep["target"], 1050.0)
+        self.assertIn("REGULATORY", NW._tag_headline("SEBI issues notice to broker"))
+        self.assertIn("EARNINGS", NW._tag_headline("HDFC Bank Q3 net profit jumps 12%"))
 
 
 if __name__ == "__main__":
