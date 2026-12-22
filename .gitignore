@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.fyers-token.json
+data/cache/
+data/*.log
+*.local
+.DS_Store
+Thumbs.db
