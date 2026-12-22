@@ -21,6 +21,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from . import agents as AG
 from . import correlations as CO
 from . import market as M
 from . import regime as RG
@@ -56,7 +57,8 @@ def _save_ledger(ledger: dict) -> None:
 
 
 def _trade_key(sig: dict) -> str:
-    return f"UNIFIED|{sig['horizon']}|{sig['symbol']}|{sig['direction']}|{sig['strategy']}|{sig['as_of'][:16]}"
+    d_key = sig["as_of"][:10] if sig["horizon"] == "SWING" else sig["as_of"][:16]
+    return f"DESK|{sig['horizon']}|{sig['symbol']}|{sig['direction']}|{d_key}"
 
 
 def _init_paper_trade(sig: dict, mode: str = "FORWARD_PAPER") -> dict:
@@ -91,8 +93,11 @@ def _init_paper_trade(sig: dict, mode: str = "FORWARD_PAPER") -> dict:
         "cost_frac": round(cost_frac, 5),
         "cost_inr": round(notional * cost_frac, 2),
         "score": sig.get("score", 0),
+        "conviction": sig.get("conviction", sig.get("score", 0)),
+        "grade": sig.get("grade", "—"),
         "status": "OPEN",
         "current_price": round(entry, 2),
+        "latest_ltp": round(entry, 2),
         "exit_price": None,
         "exit_date": None,
         "exit_reason": None,
@@ -190,10 +195,12 @@ def sync_from_scan(scan_payload: dict, stock_dfs: dict[str, pd.DataFrame],
         trades = ledger["trades"]
 
         all_sigs = (
-            list(scan_payload.get("swing_longs") or [])
-            + list(scan_payload.get("swing_shorts") or [])
-            + list(scan_payload.get("intraday") or [])
+            list(scan_payload.get("swing_top5") or (list(scan_payload.get("swing_longs") or []) + list(scan_payload.get("swing_shorts") or [])))
+            + list(scan_payload.get("intraday_longs") or [])
+            + list(scan_payload.get("intraday_shorts") or [])
         )
+        if not all_sigs and scan_payload.get("intraday"):
+            all_sigs = list(scan_payload.get("intraday") or [])
         for sig in all_sigs:
             k = _trade_key(sig)
             if k not in trades:
@@ -201,11 +208,14 @@ def sync_from_scan(scan_payload: dict, stock_dfs: dict[str, pd.DataFrame],
                 trades[k] = t_obj
                 added += 1
 
-        # Update every OPEN trade using strictly bars AFTER its signal_date
+        # Refresh latest_ltp on ALL records (including CLOSED) so users always see Signal Price vs Current Price!
         for k, t in trades.items():
+            sym = t["symbol"]
+            df_d = stock_dfs.get(sym)
+            if df_d is not None and len(df_d) > 0:
+                t["latest_ltp"] = round(float(df_d["close"].iloc[-1]), 2)
             if t.get("status") != "OPEN":
                 continue
-            sym = t["symbol"]
             if t["horizon"] == "INTRADAY":
                 df5 = intra_dfs.get(sym)
                 if df5 is None or len(df5) == 0:
@@ -292,6 +302,152 @@ def _breakdown(trades: list[dict], key_fn) -> list[dict]:
             "expectancy_r": st["expectancy_r"], "avg_mfe_r": st["avg_mfe_r"], "avg_mae_r": st["avg_mae_r"],
         })
     return sorted(rows, key=lambda x: (-x["expectancy_r"], -x["trades"]))
+
+
+def get_past_signals_view(date_filter: str | None = None, horizon_filter: str | None = None,
+                          stock_dfs: dict[str, pd.DataFrame] | None = None) -> dict:
+    """Return persistent Past Signals log grouped by date with Signal Price, Current Price,
+    Exit Price/Reason, Return %, Net P&L (₹ on ₹1L notional after Indian costs), and R-multiple."""
+    ledger = _load_ledger()
+    all_t = list(ledger["trades"].values())
+    # Ensure latest_ltp stays fresh if stock_dfs provided
+    if stock_dfs:
+        for t in all_t:
+            df = stock_dfs.get(t["symbol"])
+            if df is not None and len(df) > 0:
+                t["latest_ltp"] = round(float(df["close"].iloc[-1]), 2)
+
+    if horizon_filter and horizon_filter.upper() in ("SWING", "INTRADAY"):
+        all_t = [t for t in all_t if t["horizon"] == horizon_filter.upper()]
+
+    avail_dates = sorted({t["signal_date"][:10] for t in all_t}, reverse=True)
+    filtered = [t for t in all_t if (not date_filter or date_filter == "ALL" or t["signal_date"][:10] == date_filter)]
+    filtered.sort(key=lambda x: (x["signal_date"][:10], -float(x.get("conviction", x.get("score", 0)))), reverse=True)
+
+    # Group summary by signal date (e.g., 2026-12-18, 2026-12-21, 2026-12-22)
+    by_date_map: dict[str, list[dict]] = {}
+    for t in all_t:
+        by_date_map.setdefault(t["signal_date"][:10], []).append(t)
+    by_date = []
+    for d_str in sorted(by_date_map.keys(), reverse=True):
+        arr = by_date_map[d_str]
+        wins = sum(1 for x in arr if x["pnl_inr"] > 0)
+        tot_pnl = sum(float(x["pnl_inr"]) for x in arr)
+        avg_pct = float(np.mean([float(x["net_pct"]) for x in arr])) if arr else 0.0
+        by_date.append({
+            "date": d_str,
+            "count": len(arr),
+            "open": sum(1 for x in arr if x["status"] == "OPEN"),
+            "closed": sum(1 for x in arr if x["status"] == "CLOSED"),
+            "wins": wins,
+            "win_pct": round(wins / len(arr) * 100, 1) if arr else 0.0,
+            "avg_net_pct": round(avg_pct, 2),
+            "net_pnl": round(tot_pnl),
+        })
+
+    # Overall KPIs including live MTM P&L for OPEN picks
+    n = len(filtered)
+    wins_f = sum(1 for x in filtered if x["pnl_inr"] > 0)
+    tot_pnl_f = sum(float(x["pnl_inr"]) for x in filtered)
+    avg_pct_f = float(np.mean([float(x["net_pct"]) for x in filtered])) if n else 0.0
+    return {
+        "available_dates": avail_dates,
+        "selected_date": date_filter or "ALL",
+        "selected_horizon": horizon_filter or "ALL",
+        "summary": {
+            "signals": n,
+            "open": sum(1 for x in filtered if x["status"] == "OPEN"),
+            "target_hit": sum(1 for x in filtered if "TARGET" in str(x.get("exit_reason") or "")),
+            "stopped": sum(1 for x in filtered if "STOP" in str(x.get("exit_reason") or "")),
+            "wins": wins_f,
+            "win_pct": round(wins_f / n * 100, 1) if n else 0.0,
+            "avg_net_pct": round(avg_pct_f, 2),
+            "net_pnl": round(tot_pnl_f),
+        },
+        "by_date": by_date,
+        "signals": filtered[:150],
+    }
+
+
+def backfill_past_swing_signals(stock_dfs: dict[str, pd.DataFrame], macro_dfs: dict[str, pd.DataFrame],
+                                days: int = 5) -> dict:
+    """Zero-lookahead replay of the EXACT Top-5 Swing multi-agent desk at the close of each of
+    the last `days` trading sessions (e.g., 16, 17, 18, 21, 22 Dec). Marks each signal against
+    subsequent real bars up to today's live close and tags rows as BACKFILL_REPLAY."""
+    nifty = macro_dfs.get("nifty")
+    vix = macro_dfs.get("vix")
+    if nifty is None or len(nifty) < 120:
+        return {"ok": False, "error": "Insufficient Nifty history."}
+
+    all_dates = [str(t.date()) for t in nifty.index]
+    # Run the last N completed sessions up to the latest date
+    target_dates = all_dates[-max(1, min(15, int(days))):]
+    added = 0
+    resolved = 0
+
+    with _LOCK:
+        ledger = _load_ledger()
+        trades = ledger["trades"]
+
+        for d_str in target_dates:
+            # Never overwrite/duplicate a date that already has live FORWARD_PAPER swing picks
+            if any(t.get("horizon") == "SWING" and t.get("mode") == "FORWARD_PAPER" and t["signal_date"][:10] == d_str for t in trades.values()):
+                continue
+            n_sub = nifty[nifty.index.strftime("%Y-%m-%d") <= d_str]
+            v_sub = vix[vix.index.strftime("%Y-%m-%d") <= d_str] if vix is not None else None
+            if len(n_sub) < 70:
+                continue
+            n_roc63 = float((n_sub["close"].iloc[-1] / n_sub["close"].iloc[-64] - 1) * 100) if len(n_sub) > 64 else 0.0
+            m_sub = {k: df[df.index.strftime("%Y-%m-%d") <= d_str] for k, df in macro_dfs.items() if df is not None}
+            m_reads = CO.macro_readings(m_sub)
+
+            adv = dec = 0
+            sliced_stocks: dict[str, pd.DataFrame] = {}
+            for st in UNIVERSE:
+                df = stock_dfs.get(st["symbol"])
+                if df is None:
+                    continue
+                sub = df[df.index.strftime("%Y-%m-%d") <= d_str]
+                if len(sub) < 60:
+                    continue
+                sliced_stocks[st["symbol"]] = sub
+                if sub["close"].iloc[-1] >= sub["close"].iloc[-2]:
+                    adv += 1
+                else:
+                    dec += 1
+            breadth = (adv / max(1, adv + dec)) * 100.0
+            reg = RG.classify_market(n_sub, v_sub, breadth)
+
+            sw_cands = []
+            for st in UNIVERSE:
+                sub = sliced_stocks.get(st["symbol"])
+                if sub is None:
+                    continue
+                m_tag, m_note = CO.sector_thesis(st["sector"], m_reads)
+                sigs, _ = SC.evaluate_swing(st, sub, n_roc63, reg, None, m_tag, m_note)
+                sw_cands.extend(sigs)
+
+            curated = AG.curate_desk(sw_cands, [], [], sliced_stocks, {}, reg, fetch_live_catalysts=False)
+            for sig in curated["swing_top5"]:
+                k = _trade_key(sig)
+                if k in trades:
+                    continue
+                t_obj = _init_paper_trade({**sig, "regime_at_entry": reg["regime"]}, "BACKFILL_REPLAY")
+                # Resolve against strictly future real bars after d_str
+                full_df = stock_dfs.get(sig["symbol"])
+                if full_df is not None and len(full_df) > 0:
+                    t_obj["latest_ltp"] = round(float(full_df["close"].iloc[-1]), 2)
+                    future = full_df[full_df.index.strftime("%Y-%m-%d") > d_str]
+                    if len(future) > 0:
+                        _mark_and_resolve(t_obj, future)
+                        if t_obj["status"] == "CLOSED":
+                            resolved += 1
+                trades[k] = t_obj
+                added += 1
+
+        ledger["last_sync"] = datetime.now(IST).isoformat()[:19]
+        _save_ledger(ledger)
+    return {"ok": True, "dates": target_dates, "added": added, "resolved": resolved, "total": len(ledger["trades"])}
 
 
 def get_validation_summary() -> dict:

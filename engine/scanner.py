@@ -4,6 +4,7 @@ Synthesizes market-lab (sectors/SMC/features) + day-trader-skill (closed-bar ORB
 import numpy as np
 import pandas as pd
 
+from . import agents as AG
 from . import correlations as CO
 from . import regime as RG
 from . import smc as SMC
@@ -266,7 +267,7 @@ def evaluate_intraday(stock: dict, df5: pd.DataFrame, reg: dict) -> dict | None:
 
 def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, pd.DataFrame],
                        macro_dfs: dict[str, pd.DataFrame], sector_dfs: dict[str, pd.DataFrame],
-                       data_status: str = "LIVE") -> dict:
+                       data_status: str = "LIVE", use_live_catalysts: bool = True) -> dict:
     nifty_df = macro_dfs.get("nifty")
     vix_df = macro_dfs.get("vix")
     nifty_roc63 = float((nifty_df["close"].iloc[-1] / nifty_df["close"].iloc[-64] - 1) * 100) if nifty_df is not None and len(nifty_df) > 64 else None
@@ -343,16 +344,32 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         all_sw.extend(sigs)
         suppressed += sup
 
-    # Intraday Signals
-    intra_sigs = []
+    # Intraday Signals — split LONG vs SHORT pools before 6-agent committee selection
+    intra_long_cands, intra_short_cands = [], []
     for sym, df5 in intra_dfs.items():
         st = UNIVERSE_MAP.get(sym)
         if not st:
             continue
         sig = evaluate_intraday(st, df5, classify_reg)
-        if sig:
-            intra_sigs.append(sig)
-    intra_sigs.sort(key=lambda x: -x["score"])
+        if not sig:
+            continue
+        if sig["direction"] == "LONG":
+            intra_long_cands.append(sig)
+        else:
+            intra_short_cands.append(sig)
+
+    # 17-Skill 6-Agent Conviction Desk:
+    #   SWING    -> Top 5 BEST stocks/day ONLY (diversified max 2/sector)
+    #   INTRADAY -> Top 5 LONG + Top 5 SHORT ONLY (never padded with weak calls)
+    curated = AG.curate_desk(
+        all_sw, intra_long_cands, intra_short_cands,
+        stock_dfs, intra_dfs, classify_reg,
+        fetch_live_catalysts=use_live_catalysts,
+    )
+    swing_top5 = curated["swing_top5"]
+    intra_longs = curated["intraday_longs"]
+    intra_shorts = curated["intraday_shorts"]
+    intra_combined = intra_longs + intra_shorts
 
     # Nifty sparkline for Sector Map catalyst strip
     nifty_line = []
@@ -362,7 +379,7 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
 
     return {
         "as_of": reg["as_of"],
-        "method": "UNIFIED_11_SKILL",
+        "method": "17_SKILL_MULTI_AGENT",
         "status": data_status,
         "scanned": len(stock_dfs),
         "adv": adv,
@@ -374,7 +391,11 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         "movers": sorted(movers, key=lambda x: -x["chg1d"]),
         "sectors": sectors_out,
         "macro": m_reads,
-        "swing_longs": sorted([s for s in all_sw if s["direction"] == "LONG"], key=lambda x: (-x["score"], -x["vol_x"]))[:12],
-        "swing_shorts": sorted([s for s in all_sw if s["direction"] == "SHORT"], key=lambda x: (-x["score"], -x["vol_x"]))[:8],
-        "intraday": intra_sigs[:10],
+        "desk_meta": curated["desk_meta"],
+        "swing_top5": swing_top5,
+        "swing_longs": [s for s in swing_top5 if s["direction"] == "LONG"],
+        "swing_shorts": [s for s in swing_top5 if s["direction"] == "SHORT"],
+        "intraday_longs": intra_longs,
+        "intraday_shorts": intra_shorts,
+        "intraday": intra_combined,
     }

@@ -5,6 +5,7 @@ import math
 import pandas as pd
 
 from pathlib import Path
+from engine import agents as AG
 from engine import alerts as AL
 from engine import auto_paper as AP
 from engine import backtest as BT
@@ -182,6 +183,40 @@ class TestSwingTrackerV2(unittest.TestCase):
             self.assertGreater(t["entry_time"], t["signal_time"])
             self.assertLessEqual(t["exit_time"], "15:15")
             self.assertGreater(t["cost_inr"], 0)
+
+    def test_multi_agent_caps_and_past_signals_tracker(self):
+        df = make_bars(160, 1000.0, 1.5, swing_amp=8.0)
+        # Synthesize 8 swing candidates across sectors and 8 intraday long + 8 short
+        sectors = ["IT", "Banking", "Auto", "Pharma", "Metal", "FMCG", "Energy", "Infra"]
+        mk = lambda sym, sec, hor, d, sc: {
+            "id": f"{sym}|{hor}|test|2026-12-22", "symbol": sym, "name": sym, "sector": sec, "tier": "FNO",
+            "horizon": hor, "direction": d, "strategy": "Pullback to 50 SMA" if hor == "SWING" else "ORB 15m Breakout",
+            "kind": "TREND", "as_of": "2026-12-22", "ltp": 1150.0, "chg1d": 1.2,
+            "entry": 1150.0, "stop": 1110.0 if hor == "SWING" else (1140.0 if d == "LONG" else 1160.0),
+            "t1": 1210.0, "t2": 1230.0 if hor == "SWING" else (1170.0 if d == "LONG" else 1130.0),
+            "t3": 1270.0, "risk_pct": 3.48 if hor == "SWING" else 0.87, "net_rr": 1.85,
+            "cost_pct": 0.34 if hor == "SWING" else 0.142, "score": sc, "agree": 5, "vol_x": 1.6,
+            "rs63": 12.0, "turnover_cr": 120.0, "atr_pct": 1.8, "wyckoff": "MARKUP",
+            "trigger_note": "test", "warnings": [], "macro_tag": "SUPPORTS", "macro_note": "ok",
+        }
+        sw_cands = [mk(f"SW{i}", sectors[i % len(sectors)], "SWING", "LONG", 70 - i) for i in range(8)]
+        il_cands = [mk(f"IL{i}", sectors[i % len(sectors)], "INTRADAY", "LONG", 70 - i) for i in range(8)]
+        is_cands = [mk(f"IS{i}", sectors[i % len(sectors)], "INTRADAY", "SHORT", 70 - i) for i in range(8)]
+        dfs = {x["symbol"]: df for x in (sw_cands + il_cands + is_cands)}
+        reg = {"regime": "TREND_UP", "nifty_chg1d": 0.5}
+        out = AG.curate_desk(sw_cands, il_cands, is_cands, dfs, dfs, reg, fetch_live_catalysts=False)
+        # Strict caps MUST hold!
+        self.assertLessEqual(len(out["swing_top5"]), 5)
+        self.assertLessEqual(len(out["intraday_longs"]), 5)
+        self.assertLessEqual(len(out["intraday_shorts"]), 5)
+        self.assertGreater(len(out["swing_top5"]), 0)
+        for pick in out["swing_top5"]:
+            self.assertEqual(len(pick["agents"]), 5)
+            self.assertIn(pick["grade"], ("A+", "A", "B", "C"))
+        # Sector cap check: max 2 per sector in Swing Top 5
+        from collections import Counter
+        sec_counts = Counter(x["sector"] for x in out["swing_top5"])
+        self.assertTrue(all(v <= 2 for v in sec_counts.values()))
 
 
 if __name__ == "__main__":

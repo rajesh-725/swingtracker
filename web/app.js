@@ -3,6 +3,9 @@
   const S = {
     tab: "smart",
     horizon: "today",
+    pickMode: "swing",
+    pastDate: "ALL",
+    pastHorizon: "ALL",
     scan: null,
     skills: [],
     universe: [],
@@ -109,6 +112,11 @@
   // ===================== 1. SMART MONEY & TODAY'S PICKS =====================
   function signalCardHtml(sig) {
     const long = sig.direction === "LONG";
+    const gr = sig.grade || "—";
+    const grCls = gr === "A+" || gr === "A" ? "up" : gr === "B" ? "amber" : "down";
+    const conv = sig.conviction != null ? sig.conviction : sig.score;
+    const agents = sig.agents || [];
+    const tm = sig.tm;
     return `
       <div class="sig-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
@@ -116,8 +124,8 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <b class="sym-link" data-sym="${sig.symbol}" data-tf="${sig.horizon === "INTRADAY" ? "5m" : "1d"}" style="font-size:15px;cursor:pointer">${sig.symbol}</b>
               <span class="pill ${long ? "up" : "down"}">${sig.direction}</span>
+              <span class="pill ${grCls}" title="6-Agent 17-Skill Committee Grade">${gr} · ${conv}/100</span>
               <span class="pill">${sig.sector}</span>
-              <span class="pill blue" title="Automatically logged in Signal Validation ledger">AUTO-PAPER</span>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:2px">${sig.strategy} · ${sig.wyckoff || ""}</div>
           </div>
@@ -132,11 +140,19 @@
           <div><span>Target 2</span><b class="up">${sig.t2.toFixed(1)}</b></div>
           <div><span>Net R:R</span><b class="amber">${sig.net_rr.toFixed(2)}</b></div>
         </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px">
-          <span class="mono"><b class="up">${sig.score >= 0 ? "+" : ""}${sig.score}</b> · ${sig.agree}/7 aligned</span>
-          <span class="mono muted">Vol ${sig.vol_x}×${sig.rs63 != null ? ` · RS ${sig.rs63 >= 0 ? "+" : ""}${sig.rs63}%` : ""}</span>
+        <div style="display:flex;justify-content:space-between;font-size:11px;gap:6px;flex-wrap:wrap">
+          <span class="mono"><b class="${(sig.agent_passes || 0) >= 4 ? "up" : "amber"}">${sig.agent_passes ?? sig.agree}/5</b> agents PASS${sig.sized_qty ? ` · <b>${sig.sized_qty} sh</b> (₹${fmt(sig.sized_risk_inr, 0)})` : ""}</span>
+          <span class="mono muted">${tm ? `TM ${tm.target_pct}% vs BE ${tm.be_pct}% (${tm.avg_r >= 0 ? "+" : ""}${tm.avg_r}R)` : `Vol ${sig.vol_x}×`}</span>
         </div>
         <div class="muted" style="font-size:11px">${sig.trigger_note}</div>
+        ${(sig.risk_flags && sig.risk_flags.length) ? `<div style="font-size:10.5px;color:var(--down)">⚠ ${sig.risk_flags[0]}</div>` : ""}
+        ${agents.length ? `
+          <details style="margin-top:2px;font-size:10.5px">
+            <summary class="muted" style="cursor:pointer;user-select:none">6-Agent Committee Votes (${sig.risk_verdict || "PASS"}${sig.risk_sha ? ` · SHA ${sig.risk_sha}` : ""})</summary>
+            <div style="display:flex;flex-direction:column;gap:3px;margin-top:5px;padding:6px;background:var(--canvas);border-radius:6px">
+              ${agents.map((a) => `<div style="display:grid;grid-template-columns:108px 34px 50px 1fr;gap:5px;align-items:center"><b>${a.name}</b><span class="mono">${a.score}</span><span class="pill ${a.verdict === "PASS" ? "up" : a.verdict === "CAUTION" ? "amber" : "down"}" style="padding:1px 5px;font-size:9px;text-align:center">${a.verdict}</span><span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${a.note}">${a.note}</span></div>`).join("")}
+            </div>
+          </details>` : ""}
         <div class="sig-btns">
           <button class="btn-ghost" data-act="chart" data-sym="${sig.symbol}" data-tf="${sig.horizon === "INTRADAY" ? "5m" : "1d"}">Chart &amp; Memo</button>
           <button class="btn-ghost" data-act="tm" data-id="${encodeURIComponent(sig.id)}">Time Machine</button>
@@ -206,17 +222,102 @@
     ctx.fillText("OPEN / PREV CLOSE 0%", 14, midY - 6);
   }
 
+  async function loadPastSignalsPanel(containerId) {
+    const box = $(containerId);
+    if (!box) return;
+    try {
+      const ps = await apiGet(`/api/past-signals?date=${encodeURIComponent(S.pastDate)}&horizon=${encodeURIComponent(S.pastHorizon)}`);
+      const sm = ps.summary;
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <select id="${containerId}-date" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px" class="mono">
+              <option value="ALL" ${S.pastDate === "ALL" ? "selected" : ""}>All Dates (${ps.available_dates.length})</option>
+              ${ps.available_dates.map((d) => `<option value="${d}" ${S.pastDate === d ? "selected" : ""}>${d}</option>`).join("")}
+            </select>
+            <select id="${containerId}-hor" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+              <option value="ALL" ${S.pastHorizon === "ALL" ? "selected" : ""}>All Horizons</option>
+              <option value="SWING" ${S.pastHorizon === "SWING" ? "selected" : ""}>Swing (Top 5/day)</option>
+              <option value="INTRADAY" ${S.pastHorizon === "INTRADAY" ? "selected" : ""}>Intraday (5L/5S)</option>
+            </select>
+            <span class="mono muted" style="font-size:11px">₹1,00,000/signal · Net of Indian CNC/MIS costs</span>
+          </div>
+          <button class="btn-ghost" id="${containerId}-bf">Backfill Past 5 Days (Real Replay)</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:10px" class="mono">
+          <div class="card" style="padding:8px"><small class="muted">Signals</small><br><b>${sm.signals}</b> <small class="muted">(${sm.open} open)</small></div>
+          <div class="card" style="padding:8px"><small class="muted">Target / Stop</small><br><b class="up">${sm.target_hit}</b> / <b class="down">${sm.stopped}</b></div>
+          <div class="card" style="padding:8px"><small class="muted">Win Rate</small><br><b>${sm.win_pct}%</b></div>
+          <div class="card" style="padding:8px"><small class="muted">Avg Return</small><br><b class="${cls(sm.avg_net_pct)}">${pct(sm.avg_net_pct)}</b></div>
+          <div class="card" style="padding:8px"><small class="muted">Total Net P&amp;L</small><br><b class="${cls(sm.net_pnl)}">${fmtInr(sm.net_pnl)}</b></div>
+        </div>
+        ${ps.by_date.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          ${ps.by_date.slice(0, 10).map((b) => `<button class="pill ${S.pastDate === b.date ? "blue" : b.net_pnl >= 0 ? "up" : "down"}" style="cursor:pointer;border:1px solid var(--line)" data-pdate="${b.date}">${b.date} · ${b.count} sigs · ${fmtInr(b.net_pnl)}</button>`).join("")}
+        </div>` : ""}
+        <div class="tw"><table class="tbl">
+          <thead><tr><th>Signal Date</th><th>Symbol</th><th>Hor</th><th>Dir</th><th>Grade</th><th>Strategy</th><th>Signal ₹</th><th>Stop / T2</th><th>Current ₹</th><th>Exit / Status</th><th>Net %</th><th>P&amp;L (₹)</th><th>R</th><th>Source</th></tr></thead>
+          <tbody>
+            ${ps.signals.map((t) => {
+              const livePx = t.latest_ltp ?? t.current_price;
+              const srcLbl = t.mode === "BACKFILL_REPLAY" ? "REPLAY" : "LIVE";
+              const stLbl = t.status === "OPEN" ? "OPEN" : `${t.exit_reason} @ ${t.exit_price}`;
+              return `<tr>
+                <td class="mono">${t.signal_date.slice(0, 10)}</td>
+                <td><b class="sym-link" data-sym="${t.symbol}" data-tf="${t.horizon === "INTRADAY" ? "5m" : "1d"}" style="cursor:pointer">${t.symbol}</b></td>
+                <td>${t.horizon.slice(0, 3)}</td>
+                <td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td>
+                <td><span class="pill ${(t.grade === "A+" || t.grade === "A") ? "up" : "amber"}">${t.grade || "—"}</span></td>
+                <td style="font-family:Inter">${t.strategy}</td>
+                <td class="mono">${fmtInr(t.entry, 1)}</td>
+                <td class="mono muted">${t.stop} / ${t.target}</td>
+                <td class="mono"><b>${fmtInr(livePx, 1)}</b></td>
+                <td class="muted" style="font-size:10.5px">${stLbl}</td>
+                <td class="mono ${cls(t.net_pct)}"><b>${pct(t.net_pct)}</b></td>
+                <td class="mono ${cls(t.pnl_inr)}"><b>${fmtInr(t.pnl_inr)}</b></td>
+                <td class="mono ${cls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</td>
+                <td><span class="pill ${srcLbl === "LIVE" ? "blue" : ""}" style="font-size:9px">${srcLbl}</span></td>
+              </tr>`;
+            }).join("") || `<tr><td colspan="14" class="muted" style="text-align:center;padding:16px">No past signals saved yet. Click <b>Backfill Past 5 Days (Real Replay)</b> to populate e.g. 16–22 Dec 2026 honestly with zero lookahead.</td></tr>`}
+          </tbody>
+        </table></div>`;
+      $(`${containerId}-date`).onchange = (e) => { S.pastDate = e.target.value; loadPastSignalsPanel(containerId); };
+      $(`${containerId}-hor`).onchange = (e) => { S.pastHorizon = e.target.value; loadPastSignalsPanel(containerId); };
+      box.querySelectorAll("[data-pdate]").forEach((b) => (b.onclick = () => { S.pastDate = S.pastDate === b.dataset.pdate ? "ALL" : b.dataset.pdate; loadPastSignalsPanel(containerId); }));
+      box.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, x.dataset.tf)));
+      $(`${containerId}-bf`).onclick = async (e) => {
+        e.target.disabled = true; e.target.textContent = "Replaying past 5 days...";
+        try {
+          const r = await apiPost("/api/past-signals/backfill", { days: 5 });
+          toast(`Backfilled ${r.added} past Top-5 swing signals (${r.dates.join(", ")})`, "ok");
+          loadPastSignalsPanel(containerId);
+        } catch (err) { toast(err.message, "err"); e.target.disabled = false; e.target.textContent = "Backfill Past 5 Days (Real Replay)"; }
+      };
+    } catch (err) {
+      box.innerHTML = `<div class="down">Past signals unavailable: ${err.message}</div>`;
+    }
+  }
+
   function renderSmart() {
     const s = S.scan, r = s.regime;
+    const dm = s.desk_meta || {};
+    const swTop5 = s.swing_top5 || [...s.swing_longs, ...s.swing_shorts].slice(0, 5);
+    const iLongs = s.intraday_longs || s.intraday.filter((x) => x.direction === "LONG").slice(0, 5);
+    const iShorts = s.intraday_shorts || s.intraday.filter((x) => x.direction === "SHORT").slice(0, 5);
     const permPill = (k, v) => `<span class="pill ${v === "ENABLED" ? "up" : v === "BLOCKED" ? "down" : "amber"}">${k}: ${v}</span>`;
-    const allSigs = [...s.swing_longs, ...s.swing_shorts, ...s.intraday];
+    const allSigs = [...swTop5, ...iLongs, ...iShorts];
     const topMovers = [...s.movers.slice(0, 6), ...s.movers.slice(-6).reverse()];
 
     const el = $("tab-smart");
     el.innerHTML = `
-      <div class="card" style="margin-bottom:12px;padding:10px 14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <span class="h" style="margin-right:6px">17-SKILL DESK</span>
-        ${["1 Scan", "2 News", "3 Entry", "4 Exit", "5 Time Machine", "6 Size", "7 Risk", "8 Approve", "9 Alerts", "10 IC Analyst", "11 Bulk/Block", "12 Screener", "13 FII/DII Copycat", "14 Rebalance", "15 India Tax", "16 Gaps", "17 Adaptive"].map((l) => `<span class="pill blue">${l}</span>`).join("")}
+      <div class="card" style="margin-bottom:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span class="h" style="margin-right:4px">6-AGENT · 17-SKILL COMMITTEE</span>
+          ${["Macro & Flow", "Quant & Edge", "Catalyst & Deals", "Execution & TM", "Risk & Alerts", "CIO Select"].map((l) => `<span class="pill blue">${l}</span>`).join("")}
+        </div>
+        <div class="mono muted" style="font-size:11px">
+          FII/DII: <b class="${dm.fii_dii_bias === "BULLISH" ? "up" : dm.fii_dii_bias === "BEARISH" ? "down" : ""}">${dm.fii_dii_bias || "NEUTRAL"}</b>
+          · Filtered out <b>${dm.rejected_total || 0}</b> weak/random calls
+        </div>
       </div>
 
       <div class="regime-bar">
@@ -241,7 +342,41 @@
         </div>
       </div>
 
-      <div class="sm-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 10px">
+        <div class="seg" id="pickModeSeg" style="padding:4px">
+          <button data-pm="swing" class="${S.pickMode === "swing" ? "on" : ""}" style="padding:8px 16px;font-size:13px"><b>Swing Trade</b> · Top 5 Best (${swTop5.length}/5)</button>
+          <button data-pm="intraday" class="${S.pickMode === "intraday" ? "on" : ""}" style="padding:8px 16px;font-size:13px"><b>Intraday 5m</b> · 5 Long (${iLongs.length}/5) &amp; 5 Short (${iShorts.length}/5)</button>
+        </div>
+        <span class="muted" style="font-size:11.5px">Disciplined caps enforced — never pads with random or low-conviction setups.</span>
+      </div>
+
+      ${S.pickMode === "swing" ? `
+        <div class="sec-head" style="margin-top:4px">
+          <h2>TODAY'S <span>5 BEST SWING STOCKS</span> (${swTop5.length}/5)</h2>
+          <span class="muted" style="font-size:12px">Sector-diversified (max 2/sector) · All 6 Agents &amp; 17 Skills · Stop-first Time Machine verified</span>
+        </div>
+        ${swTop5.length ? `<div class="sig-grid">${swTop5.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No swing stocks cleared the 6-agent conviction bar under <b>${r.regime}</b> today. Standing aside protects capital.</div>`}
+      ` : `
+        <div class="sec-head" style="margin-top:4px">
+          <h2>INTRADAY <span>TOP 5 LONG CALLS</span> (${iLongs.length}/5)</h2>
+          <span class="muted" style="font-size:12px">Closed-bar ORB / VWAP / PDL Sweep · MIS cost-to-risk checked · Flat by 15:15 IST</span>
+        </div>
+        ${iLongs.length ? `<div class="sig-grid">${iLongs.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No intraday LONG setups cleared the 6-agent quality &amp; cost gate right now.</div>`}
+
+        <div class="sec-head">
+          <h2>INTRADAY <span class="down">TOP 5 SHORT CALLS</span> (${iShorts.length}/5)</h2>
+          <span class="muted" style="font-size:12px">Closed-bar Breakdown / VWAP Reject / PDH Sweep · MIS cost-to-risk checked · Flat by 15:15 IST</span>
+        </div>
+        ${iShorts.length ? `<div class="sig-grid">${iShorts.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No intraday SHORT setups cleared the 6-agent quality &amp; cost gate right now.</div>`}
+      `}
+
+      <div class="sec-head" style="margin-top:20px">
+        <h2>PAST SIGNALS &amp; <span class="blue">LIVE RESULTS TRACKER</span></h2>
+        <span class="muted" style="font-size:12px">Every daily pick tracked: Signal Price · Current Price · Exit / Status · Net P&amp;L after costs</span>
+      </div>
+      <div class="card" id="pastSigSmart"><div class="muted">Loading past signals ledger...</div></div>
+
+      <div class="sm-wrap" style="margin-top:18px">
         <div class="sm-top">
           <div>
             <span class="cond" style="font-size:22px;font-weight:800;letter-spacing:.5px">SMART MONEY <span class="blue">DISPLACEMENT FLOW</span></span>
@@ -275,29 +410,13 @@
           </div>
         </div>
       </div>
-
-      <div class="sec-head">
-        <h2>TOP SWING <span>LONGS</span> (${s.swing_longs.length})</h2>
-        <span class="muted" style="font-size:12px">Unified 11-Skill Pipeline · Cost-adjusted CNC R:R</span>
-      </div>
-      ${s.swing_longs.length ? `<div class="sig-grid">${s.swing_longs.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No swing longs cleared the unified pipeline under <b>${r.regime}</b>.</div>`}
-
-      <div class="sec-head">
-        <h2>BEST INTRADAY <span>5M SETUPS</span> (${s.intraday.length})</h2>
-        <span class="muted" style="font-size:12px">Closed-bar ORB 15m · VWAP Pullback · PDH/PDL Liquidity Sweeps</span>
-      </div>
-      ${s.intraday.length ? `<div class="sig-grid">${s.intraday.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No 5m intraday setups passed the unified pipeline right now.</div>`}
-
-      <div class="sec-head">
-        <h2>SHORT / F&amp;O <span class="down">WATCHLIST</span> (${s.swing_shorts.length})</h2>
-        <span class="muted" style="font-size:12px">Use Futures / Options — CNC delivery cannot short</span>
-      </div>
-      ${s.swing_shorts.length ? `<div class="sig-grid">${s.swing_shorts.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No bearish breakdown setups qualified right now.</div>`}
     `;
     drawSmartMoney();
     bindSignalCards(el, allSigs);
+    el.querySelectorAll("#pickModeSeg button").forEach((b) => (b.onclick = () => { S.pickMode = b.dataset.pm; renderSmart(); }));
     el.querySelectorAll(".mov-card").forEach((c) => (c.onclick = () => openStock(c.dataset.sym, "1d")));
     el.querySelectorAll(".sec-bar-row").forEach((rEl) => (rEl.onclick = () => showTab("sector")));
+    loadPastSignalsPanel("pastSigSmart");
   }
 
   // ===================== 2. SECTOR BUBBLE HORIZON & MACRO =====================
@@ -907,7 +1026,7 @@
         <h2>SELF-PAPER <span>VALIDATION</span> · FORWARD TRACKER</h2>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span class="mono muted" style="font-size:11px">Last sync: ${d.last_sync || "Never"} · Scans: ${d.runs}</span>
-          <button class="btn-primary" id="syncValBtn">Sync All Presets Now</button>
+          <button class="btn-primary" id="syncValBtn">Sync Unified Desk Now</button>
         </div>
       </div>
 
@@ -957,6 +1076,9 @@
         ` : `<div class="muted" style="font-size:12px">Click <b>Run Walk-Forward Replay</b> to honestly replay the exact live signal rules across all 98 NSE stocks with zero lookahead (next-day open fill, stop-first, Indian CNC costs).</div>`}
       </div>
 
+      <div class="sec-head"><h2>PAST SIGNALS BY DATE <span class="blue">(SIGNAL PRICE vs LIVE P&amp;L)</span></h2></div>
+      <div class="card" id="pastSigVal" style="margin-bottom:14px"><div class="muted">Loading past signals ledger...</div></div>
+
       <div class="sec-head"><h2>LIVE OPEN <span class="up">FORWARD PAPER TRADES</span> (${d.open_trades.length})</h2></div>
       <div class="card"><div class="tw"><table class="tbl">
         <thead><tr><th>Date</th><th>Symbol</th><th>Hor</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>LTP</th><th>MFE / MAE</th><th>MTM P&amp;L</th><th>R</th></tr></thead>
@@ -971,6 +1093,7 @@
     `;
 
     el.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "1d")));
+    loadPastSignalsPanel("pastSigVal");
     $("runIrBtn").onclick = async () => {
       const btn = $("runIrBtn");
       btn.disabled = true; btn.textContent = "Replaying 5m...";

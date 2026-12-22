@@ -95,8 +95,8 @@ def _load_context(fresh: bool = False) -> dict:
         vx = float(df["volume"].iloc[-1] / max(1.0, df["volume"].iloc[-20:].mean()))
         heat.append((mv + vx * 0.8, sym))
     heat.sort(reverse=True)
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        f_in = {ex.submit(M.fetch_bars, s, "5m", "10d", fresh): s for _, s in heat[:18]}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        f_in = {ex.submit(M.fetch_bars, s, "5m", "10d", fresh): s for _, s in heat[:36]}
         for f, s in f_in.items():
             try:
                 df5, _ = f.result()
@@ -292,6 +292,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"trades": trades, "intel": PL.intelligence(trades), "config": PL.load_config()})
             if p == "/api/validation":
                 return self._send_json(AP.get_validation_summary())
+            if p == "/api/past-signals":
+                ctx = _load_context(False)
+                d_filt = qs.get("date", ["ALL"])[0]
+                h_filt = qs.get("horizon", ["ALL"])[0]
+                return self._send_json(AP.get_past_signals_view(d_filt, h_filt, ctx["stocks"]))
             if p == "/api/intraday-replay":
                 ctx = _load_context(qs.get("fresh", ["0"])[0] == "1")
                 days_n = int(qs.get("days", ["1"])[0])
@@ -340,6 +345,10 @@ class Handler(SimpleHTTPRequestHandler):
             if p == "/api/validation/walk-forward":
                 ctx = _load_context(False)
                 return self._send_json(AP.run_walk_forward(ctx["stocks"], ctx["macro"], int(body.get("days", 60))))
+            if p == "/api/past-signals/backfill":
+                ctx = _load_context(False)
+                days_n = int(body.get("days", 5))
+                return self._send_json(AP.backfill_past_swing_signals(ctx["stocks"], ctx["macro"], days_n))
             return self._send_json({"error": "Not found"}, 404)
         except Exception as e:
             return self._send_json({"error": str(e)}, 400)
@@ -354,8 +363,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     threading.Thread(target=_auto_paper_daemon, daemon=True).start()
-    print(f"SwingTracker v3 (100% Python + market-lab UI + 11 NSE Agent Skills) -> http://localhost:{PORT}")
-    print("Single unified research-backed pipeline (no STRICT/BAL/RAW toggles). Auto-paper sync runs every 30m in NSE hours.")
+    print(f"SwingTracker v5 (100% Python + 17-Skill 6-Agent Desk + Past Signal Tracker) -> http://localhost:{PORT}")
+    print("Strict caps: Swing = Top 5/day | Intraday = Top 5 Long & Top 5 Short. Auto-paper sync every 30m in NSE hours.")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 
