@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 
+from engine import auto_paper as AP
 from engine import backtest as BT
 from engine import correlations as CO
 from engine import market as M
@@ -101,7 +102,35 @@ def _get_scan(preset: str = "STRICT", fresh: bool = False) -> dict:
         return _SCAN_CACHE[preset]
     data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], preset, ctx["status"])
     _SCAN_CACHE[preset] = data
+    # Autonomously paper-trade every generated Long/Short signal for honest validation
+    try:
+        AP.sync_from_scan(data, ctx["stocks"], ctx["intra"])
+    except Exception:
+        pass
     return data
+
+
+def _sync_all_presets(fresh: bool = True) -> dict:
+    ctx = _load_context(fresh)
+    summary = {}
+    for p in ("STRICT", "BALANCED", "RAW"):
+        data = SC.build_scan_payload(ctx["stocks"], ctx["intra"], ctx["macro"], ctx["sectors"], p, ctx["status"])
+        _SCAN_CACHE[p] = data
+        summary[p] = AP.sync_from_scan(data, ctx["stocks"], ctx["intra"])
+    return {"ok": True, "synced": summary, "validation": AP.get_validation_summary()}
+
+
+def _auto_paper_daemon():
+    """Lightweight background loop: syncs & marks-to-market every 30m during NSE session (09:20-15:40 IST)."""
+    while True:
+        time.sleep(1800)
+        try:
+            t = M.now_ist()
+            mins = t.hour * 60 + t.minute
+            if t.weekday() < 5 and 560 <= mins <= 940:
+                _sync_all_presets(fresh=True)
+        except Exception:
+            pass
 
 
 def _stock_detail(sym: str, tf: str = "1d", preset: str = "STRICT") -> dict:
@@ -209,6 +238,8 @@ class Handler(SimpleHTTPRequestHandler):
             if p == "/api/journal":
                 trades = PL.load_trades()
                 return self._send_json({"trades": trades, "intel": PL.intelligence(trades), "config": PL.load_config()})
+            if p == "/api/validation":
+                return self._send_json(AP.get_validation_summary())
             return super().do_GET()
         except Exception as e:
             return self._send_json({"error": str(e)}, 500)
@@ -237,6 +268,13 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": bool(t), "trade": t}, 200 if t else 404)
             if p == "/api/journal/import":
                 return self._send_json({"ok": True, "imported": PL.import_csv(str(body.get("csv", "")))})
+            if p == "/api/validation/sync":
+                return self._send_json(_sync_all_presets(bool(body.get("fresh", True))))
+            if p == "/api/validation/walk-forward":
+                ctx = _load_context(False)
+                days = int(body.get("days", 60))
+                preset = str(body.get("preset", "BALANCED")).upper()
+                return self._send_json(AP.run_walk_forward(ctx["stocks"], ctx["macro"], days, preset))
             return self._send_json({"error": "Not found"}, 404)
         except Exception as e:
             return self._send_json({"error": str(e)}, 400)
@@ -249,8 +287,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
+    threading.Thread(target=_auto_paper_daemon, daemon=True).start()
     print(f"SwingTracker v2 (Python + market-lab UI + day-trader-skill pipeline) -> http://localhost:{PORT}")
-    print("First request warms the NSE universe cache (~8-12s). Press Ctrl+C to stop.")
+    print("Auto-paper validation enabled (syncs STRICT/BALANCED/RAW Long & Short signals every 30m in NSE hours).")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

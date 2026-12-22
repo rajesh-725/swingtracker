@@ -74,6 +74,7 @@
     if (tab === "smart" && S.scan) renderSmart();
     if (tab === "sector" && S.scan) renderSector();
     if (tab === "lab") renderLab();
+    if (tab === "validate") renderValidation();
     if (tab === "journal") renderJournal();
   }
   document.querySelectorAll("#mainNav button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
@@ -123,6 +124,7 @@
               <b class="sym-link" data-sym="${sig.symbol}" data-tf="${sig.horizon === "INTRADAY" ? "5m" : "1d"}" style="font-size:15px;cursor:pointer">${sig.symbol}</b>
               <span class="pill ${long ? "up" : "down"}">${sig.direction}</span>
               <span class="pill">${sig.sector}</span>
+              <span class="pill blue" title="Automatically logged in Signal Validation ledger">AUTO-PAPER</span>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:2px">${sig.strategy} · ${sig.wyckoff || ""}</div>
           </div>
@@ -741,7 +743,144 @@
     };
   }
 
-  // ===================== 6. RISK PIPELINE & JOURNAL INTELLIGENCE =====================
+  // ===================== 6. SIGNAL VALIDATION (AUTO-PAPER + WALK-FORWARD) =====================
+  async function renderValidation() {
+    const el = $("tab-validate");
+    el.innerHTML = `<div class="boot"><div class="spin"></div>Loading self-paper-trading ledger &amp; validation report...</div>`;
+    const d = await apiGet("/api/validation");
+    const ov = d.forward_overall;
+    const wf = d.walk_forward;
+    const gradePill = (st) => `<span class="pill ${st.tone}">${st.grade}</span>`;
+    const statsGrid = (st) => `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px" class="mono">
+        <div class="card" style="padding:10px"><small class="muted">Closed / Open</small><br><b style="font-size:17px">${st.closed} / ${st.open}</b></div>
+        <div class="card" style="padding:10px"><small class="muted">Win Rate</small><br><b style="font-size:17px">${st.win_pct}%</b></div>
+        <div class="card" style="padding:10px"><small class="muted">Profit Factor</small><br><b style="font-size:17px" class="amber">${st.pf ?? "—"}</b></div>
+        <div class="card" style="padding:10px"><small class="muted">Expectancy</small><br><b style="font-size:17px" class="${cls(st.expectancy_r)}">${st.expectancy_r >= 0 ? "+" : ""}${st.expectancy_r}R</b></div>
+        <div class="card" style="padding:10px"><small class="muted">Max DD (R)</small><br><b style="font-size:17px" class="down">${st.max_dd_r}R</b></div>
+        <div class="card" style="padding:10px"><small class="muted">Net P&amp;L (₹1L/sig)</small><br><b style="font-size:17px" class="${cls(st.net_pnl)}">${fmtInr(st.net_pnl)}</b></div>
+      </div>`;
+    const brkTable = (title, rows) => rows.length ? `
+      <div class="card">
+        <div class="h" style="margin-bottom:6px">${title}</div>
+        <div class="tw"><table class="tbl"><thead><tr><th>Group</th><th>Trades</th><th>Win %</th><th>PF</th><th>Exp R</th><th>MFE / MAE</th><th>Net P&amp;L</th></tr></thead><tbody>
+          ${rows.map((r) => `<tr><td><b>${r.key}</b></td><td>${r.trades}</td><td>${r.win_pct}%</td><td>${r.pf ?? "—"}</td><td class="${cls(r.expectancy_r)}"><b>${r.expectancy_r >= 0 ? "+" : ""}${r.expectancy_r}R</b></td><td class="muted">+${r.avg_mfe_r} / -${r.avg_mae_r}</td><td class="${cls(r.net_pnl)}">${fmtInr(r.net_pnl)}</td></tr>`).join("")}
+        </tbody></table></div>
+      </div>` : "";
+    const curveSvg = (curve) => {
+      if (!curve || curve.length < 2) return "";
+      const W = 760, H = 170, pL = 44, pR = 12, pT = 14, pB = 22;
+      const ys = [0, ...curve.map((x) => x.cum_r)];
+      const mn = Math.min(...ys) - 1, mx = Math.max(...ys) + 1;
+      const xO = (i) => pL + (i / (curve.length - 1)) * (W - pL - pR);
+      const yO = (v) => pT + ((mx - v) / Math.max(0.5, mx - mn)) * (H - pT - pB);
+      const path = curve.map((c, i) => `${i ? "L" : "M"} ${xO(i)},${yO(c.cum_r)}`).join(" ");
+      const col = curve[curve.length - 1].cum_r >= 0 ? "#22c55e" : "#f43f5e";
+      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--canvas);border-radius:8px;margin-top:8px">
+        <line x1="${pL}" x2="${W - pR}" y1="${yO(0)}" y2="${yO(0)}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="4 4"/>
+        <path d="${path}" fill="none" stroke="${col}" stroke-width="2.2"/>
+        <text x="6" y="${yO(mx) + 10}" fill="#7c879b" font-size="9.5" font-family="monospace">${mx.toFixed(1)}R</text>
+        <text x="6" y="${yO(0) + 3}" fill="#7c879b" font-size="9.5" font-family="monospace">0R</text>
+        <text x="6" y="${yO(mn) - 2}" fill="#7c879b" font-size="9.5" font-family="monospace">${mn.toFixed(1)}R</text>
+        <text x="${pL}" y="${H - 6}" fill="#7c879b" font-size="9.5" font-family="monospace">${curve[0].date}</text>
+        <text x="${W - 80}" y="${H - 6}" fill="#7c879b" font-size="9.5" font-family="monospace">${curve[curve.length - 1].date}</text>
+      </svg>`;
+    };
+
+    el.innerHTML = `
+      <div class="sec-head" style="margin-top:0">
+        <h2>SELF-PAPER <span>VALIDATION</span> · FORWARD TRACKER</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="mono muted" style="font-size:11px">Last sync: ${d.last_sync || "Never"} · Scans: ${d.runs}</span>
+          <button class="btn-primary" id="syncValBtn">Sync All Presets Now</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          ${gradePill(ov)}
+          <b>${ov.verdict_msg}</b>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:4px">
+          Every Long &amp; Short signal generated across <b>STRICT</b>, <b>BALANCED</b>, and <b>RAW</b> is auto-paper-traded at ₹1,00,000 standardized notional with conservative <b>stop-first</b>, <b>gap-through-stop</b>, and full <b>Indian transaction costs</b>. Report auto-saved to <code>data/journal/auto-paper-validation.md</code>.
+        </div>
+        ${statsGrid(ov)}
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px">
+        ${brkTable("Forward · By Preset", d.by_preset)}
+        ${brkTable("Forward · Long vs Short", d.by_direction)}
+        ${brkTable("Forward · Swing vs Intraday", d.by_horizon)}
+        ${brkTable("Forward · By Strategy", d.by_strategy)}
+      </div>
+
+      <div class="sec-head">
+        <h2>OUT-OF-SAMPLE <span class="blue">WALK-FORWARD PROOF</span></h2>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select id="wfDays" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+            <option value="30">Last 30 days</option>
+            <option value="60" selected>Last 60 days</option>
+            <option value="90">Last 90 days</option>
+          </select>
+          <select id="wfPreset" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+            <option value="STRICT">STRICT</option>
+            <option value="BALANCED" selected>BALANCED</option>
+            <option value="RAW">RAW</option>
+          </select>
+          <button class="btn-up" id="runWfBtn">Run Walk-Forward Replay</button>
+        </div>
+      </div>
+
+      <div class="card" id="wfBox">
+        ${wf ? `
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            ${gradePill(wf.overall)}
+            <b>${wf.overall.verdict_msg}</b>
+            <span class="mono muted" style="font-size:11px">(${wf.from_date} → ${wf.to_date} · ${wf.preset} · Day i close → Day i+1 open)</span>
+          </div>
+          ${statsGrid(wf.overall)}
+          ${curveSvg(wf.curve)}
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px">
+            ${brkTable("Walk-Forward · Long vs Short", wf.by_direction)}
+            ${brkTable("Walk-Forward · By Regime", wf.by_regime)}
+            ${brkTable("Walk-Forward · Strategy Leaderboard", wf.by_strategy)}
+          </div>
+        ` : `<div class="muted" style="font-size:12px">Click <b>Run Walk-Forward Replay</b> to honestly replay the exact live signal rules across all 98 NSE stocks with zero lookahead (next-day open fill, stop-first, Indian CNC costs).</div>`}
+      </div>
+
+      <div class="sec-head"><h2>LIVE OPEN <span class="up">FORWARD PAPER TRADES</span> (${d.open_trades.length})</h2></div>
+      <div class="card"><div class="tw"><table class="tbl">
+        <thead><tr><th>Date</th><th>Preset</th><th>Symbol</th><th>Hor</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>LTP</th><th>MFE / MAE</th><th>MTM P&amp;L</th><th>R</th></tr></thead>
+        <tbody>${d.open_trades.map((t) => `<tr><td>${t.signal_date.slice(0, 10)}</td><td>${t.preset}</td><td><b class="sym-link" data-sym="${t.symbol}" style="cursor:pointer">${t.symbol}</b></td><td>${t.horizon.slice(0, 3)}</td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.current_price}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</td></tr>`).join("") || `<tr><td colspan="13" class="muted" style="text-align:center;padding:16px">No open forward paper trades yet. Click Sync All Presets Now.</td></tr>`}</tbody>
+      </table></div></div>
+
+      <div class="sec-head"><h2>CLOSED <span class="muted">FORWARD PAPER LOG</span> (${d.closed_trades.length})</h2></div>
+      <div class="card"><div class="tw"><table class="tbl">
+        <thead><tr><th>In → Out</th><th>Preset</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Exit</th><th>Reason</th><th>MFE / MAE</th><th>Net P&amp;L</th><th>R</th></tr></thead>
+        <tbody>${d.closed_trades.map((t) => `<tr><td>${t.signal_date.slice(5, 10)} → ${(t.exit_date || "").slice(5, 10)}</td><td>${t.preset}</td><td><b>${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td>${t.exit_price}</td><td class="muted">${t.exit_reason}</td><td class="muted">+${t.mfe_r} / -${t.mae_r}</td><td class="${cls(t.pnl_inr)}">${fmtInr(t.pnl_inr)}</td><td class="${cls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</b></td></tr>`).join("") || `<tr><td colspan="11" class="muted" style="text-align:center;padding:16px">Forward trades will automatically resolve here as new bars print after entry.</td></tr>`}</tbody>
+      </table></div></div>
+    `;
+
+    el.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "1d")));
+    $("syncValBtn").onclick = async () => {
+      $("syncValBtn").disabled = true; $("syncValBtn").textContent = "Syncing...";
+      try {
+        const res = await apiPost("/api/validation/sync", { fresh: true });
+        toast(`Synced! STRICT +${res.synced.STRICT.added} / BAL +${res.synced.BALANCED.added} / RAW +${res.synced.RAW.added}`, "ok");
+        renderValidation();
+      } catch (e) { toast(e.message, "err"); renderValidation(); }
+    };
+    $("runWfBtn").onclick = async () => {
+      $("runWfBtn").disabled = true; $("runWfBtn").textContent = "Replaying...";
+      try {
+        await apiPost("/api/validation/walk-forward", { days: +$("wfDays").value, preset: $("wfPreset").value });
+        toast("Walk-forward out-of-sample replay complete!", "ok");
+        renderValidation();
+      } catch (e) { toast(e.message, "err"); renderValidation(); }
+    };
+  }
+
+  // ===================== 7. RISK PIPELINE & JOURNAL INTELLIGENCE =====================
   async function renderJournal() {
     const el = $("tab-journal");
     const d = await apiGet("/api/journal");

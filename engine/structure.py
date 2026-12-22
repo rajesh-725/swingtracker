@@ -109,22 +109,26 @@ def structure_events(df: pd.DataFrame, sw: pd.DataFrame) -> tuple[pd.DataFrame, 
     used_hi = used_lo = None
     if sw.empty:
         return pd.DataFrame(columns=["time", "type", "dir", "level"]), 0
-    sw = sw.sort_values("confirmed_at")
+    sw_sorted = sw.sort_values("confirmed_at")
+    sw_rows = list(zip(sw_sorted["time"].tolist(), sw_sorted["kind"].tolist(), sw_sorted["price"].tolist(), sw_sorted["confirmed_at"].tolist()))
     j = 0
-    times, closes = df.index, df["close"].to_numpy()
-    for i, t in enumerate(times):
-        while j < len(sw) and sw["confirmed_at"].iloc[j] <= t:
-            r = sw.iloc[j]
-            if r["kind"] == "H":
+    ns = len(sw_rows)
+    times = df.index.tolist()
+    closes = df["close"].to_numpy()
+    for i in range(len(times)):
+        t = times[i]
+        while j < ns and sw_rows[j][3] <= t:
+            r = sw_rows[j]
+            if r[1] == "H":
                 hi = r
             else:
                 lo = r
             j += 1
         c = closes[i]
-        if hi is not None and c > hi["price"] and used_hi is not hi["time"]:
-            events.append((t, "CHoCH" if trend < 0 else "BOS", "bull", float(hi["price"])))
-            trend, used_hi = 1, hi["time"]
-        elif lo is not None and c < lo["price"] and used_lo is not lo["time"]:
-            events.append((t, "CHoCH" if trend > 0 else "BOS", "bear", float(lo["price"])))
-            trend, used_lo = -1, lo["time"]
+        if hi is not None and c > hi[2] and used_hi != hi[0]:
+            events.append((t, "CHoCH" if trend < 0 else "BOS", "bull", float(hi[2])))
+            trend, used_hi = 1, hi[0]
+        elif lo is not None and c < lo[2] and used_lo != lo[0]:
+            events.append((t, "CHoCH" if trend > 0 else "BOS", "bear", float(lo[2])))
+            trend, used_lo = -1, lo[0]
     return pd.DataFrame(events, columns=["time", "type", "dir", "level"]), trend

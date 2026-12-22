@@ -42,11 +42,12 @@ def order_blocks(df: pd.DataFrame, events: pd.DataFrame, lookback: int = 260) ->
     o, h, l, c = (d[k].to_numpy() for k in ("open", "high", "low", "close"))
     idx_map = {t: i for i, t in enumerate(d.index)}
     out = []
-    for _, e in events.iterrows():
-        k = idx_map.get(e["time"])
+    ev_rows = list(zip(events["time"].tolist(), events["type"].tolist(), events["dir"].tolist())) if len(events) else []
+    for e_time, e_type, e_dir in ev_rows:
+        k = idx_map.get(e_time)
         if k is None:
             continue
-        s = 1 if e["dir"] == "bull" else -1
+        s = 1 if e_dir == "bull" else -1
         j = None
         for m in range(k - 1, max(k - 14, -1), -1):
             if (c[m] < o[m]) if s > 0 else (c[m] > o[m]):
@@ -54,7 +55,7 @@ def order_blocks(df: pd.DataFrame, events: pd.DataFrame, lookback: int = 260) ->
                 break
         if j is None:
             continue
-        ob = {"dir": s, "lo": float(l[j]), "hi": float(h[j]), "time": d.index[j], "formed": d.index[k], "type": e["type"]}
+        ob = {"dir": s, "lo": float(l[j]), "hi": float(h[j]), "time": d.index[j], "formed": d.index[k], "type": e_type}
         after = slice(k + 1, len(d))
         ob["tested"] = bool(((l[after] <= ob["hi"]) if s > 0 else (h[after] >= ob["lo"])).any())
         ob["broken"] = bool(((c[after] < ob["lo"]) if s > 0 else (c[after] > ob["hi"])).any())
