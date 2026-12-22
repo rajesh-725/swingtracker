@@ -2,6 +2,7 @@
 (() => {
   const S = {
     tab: "smart",
+    fgHor: "INTRADAY",
     horizon: "today",
     pickMode: "swing",
     pastDate: "ALL",
@@ -75,6 +76,7 @@
     document.querySelectorAll("#mainNav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
     document.querySelectorAll(".tab-view").forEach((el) => (el.hidden = el.id !== `tab-${tab}`));
     if (tab === "smart" && S.scan) renderSmart();
+    if (tab === "fg") renderFourGate();
     if (tab === "sector" && S.scan) renderSector();
     if (tab === "lab") renderLab();
     if (tab === "desk") renderDesk();
@@ -145,6 +147,14 @@
           <span class="mono muted">${tm ? `TM ${tm.target_pct}% vs BE ${tm.be_pct}% (${tm.avg_r >= 0 ? "+" : ""}${tm.avg_r}R)` : `Vol ${sig.vol_x}×`}</span>
         </div>
         <div class="muted" style="font-size:11px">${sig.trigger_note}</div>
+        ${(sig.sector_phase || sig.upcoming_trend || sig.fundamentals) ? `
+          <div style="display:flex;gap:5px;flex-wrap:wrap;font-size:10px;margin-top:2px" class="mono">
+            ${sig.sector_phase && sig.sector_phase !== "NEUTRAL" ? `<span class="pill ${sig.sector_phase === "LEADING" ? "up" : sig.sector_phase === "LAGGING" ? "down" : "amber"}" style="padding:1px 6px">Sec: ${sig.sector_phase}</span>` : ""}
+            ${sig.upcoming_trend && sig.upcoming_trend.trend_label !== "UNKNOWN" ? `<span class="pill blue" style="padding:1px 6px">Trend: ${sig.upcoming_trend.trend_label}</span>` : ""}
+            ${sig.fundamentals?.pe ? `<span class="pill" style="padding:1px 6px">PE ${sig.fundamentals.pe}${sig.fundamentals.sector_pe ? `/${sig.fundamentals.sector_pe}` : ""}</span>` : ""}
+            ${sig.fundamentals?.pat_yoy_pct != null ? `<span class="pill ${sig.fundamentals.pat_yoy_pct >= 0 ? "up" : "down"}" style="padding:1px 6px">PAT ${sig.fundamentals.pat_yoy_pct >= 0 ? "+" : ""}${sig.fundamentals.pat_yoy_pct}%</span>` : ""}
+            ${sig.fundamentals?.margin_pct != null ? `<span class="pill" style="padding:1px 6px">Mrg ${sig.fundamentals.margin_pct}%</span>` : ""}
+          </div>` : ""}
         ${(sig.risk_flags && sig.risk_flags.length) ? `<div style="font-size:10.5px;color:var(--down)">⚠ ${sig.risk_flags[0]}</div>` : ""}
         ${agents.length ? `
           <details style="margin-top:2px;font-size:10.5px">
@@ -323,7 +333,8 @@
       <div class="regime-bar">
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="pill ${r.regime === "TREND_UP" ? "up" : r.regime === "TREND_DOWN" ? "down" : "amber"}">REGIME: ${r.regime} (${r.confidence_pct}%)</span>
+            <span class="pill ${r.regime === "TREND_UP" ? "up" : (r.regime === "TREND_DOWN" || r.regime === "DISTRIBUTION") ? "down" : "amber"}">REGIME: ${r.regime} (${r.confidence_pct}%)</span>
+            ${r.stand_aside_longs ? `<span class="pill down">CASH GATE: LONGS PAUSED</span>` : ""}
             <span class="mono muted" style="font-size:11px">As of ${s.as_of} · ${s.scanned} NSE stocks · ${s.suppressed} low-quality filtered</span>
           </div>
           <div style="margin-top:5px;font-size:12.5px">${r.guidance}</div>
@@ -417,6 +428,84 @@
     el.querySelectorAll(".mov-card").forEach((c) => (c.onclick = () => openStock(c.dataset.sym, "1d")));
     el.querySelectorAll(".sec-bar-row").forEach((rEl) => (rEl.onclick = () => showTab("sector")));
     loadPastSignalsPanel("pastSigSmart");
+  }
+
+  // ===================== 1B. 4-GATE STRICT (NO-FP) & SCALPING STOCK LAB =====================
+  async function renderFourGate() {
+    const el = $("tab-fg");
+    el.innerHTML = `<div class="boot"><div class="spin"></div>Scanning NSE stocks with FlowTrendSwip 4-Gate STRICT (No-FP) + Scalping + TradeFinder R-Factor + Fresh OB/FVG...</div>`;
+    try {
+      const fg = await apiGet(`/api/four-gate?horizon=${S.fgHor}`);
+      const fgCard = (x) => {
+        const up = x.direction === "LONG";
+        const gPill = (lbl, ok) => `<span class="pill ${ok ? "up" : "down"}" style="padding:1px 5px;font-size:9px">${ok ? "✓" : "✗"} ${lbl}</span>`;
+        const tf = x.horizon === "INTRADAY" ? "5m" : "1d";
+        return `<div class="sig-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <b class="sym-link" data-sym="${x.symbol}" data-tf="${tf}" style="font-size:15px;cursor:pointer">${x.symbol}</b>
+                <span class="pill ${up ? "up" : "down"}">${x.direction}</span>
+                <span class="pill ${x.mode === "4GATE_STRICT" ? "blue" : "amber"}">${x.mode}</span>
+                <span class="pill">${x.gates_passed}/4 GATES</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:2px">${x.setup} · ${x.sector}</div>
+            </div>
+            <div style="text-align:right" class="mono">
+              <div style="font-weight:700">${fmtInr(x.ltp, 1)}</div>
+              <div style="font-size:10.5px" class="amber">R-Fac ${x.r_factor}</div>
+            </div>
+          </div>
+          <div class="sig-lvls">
+            <div><span>Entry</span><b class="blue">${x.entry.toFixed(1)}</b></div>
+            <div><span>Stop</span><b class="down">${x.stop.toFixed(1)}</b></div>
+            <div><span>Target</span><b class="up">${x.target.toFixed(1)}</b></div>
+            <div><span>Net R:R</span><b class="amber">${x.net_rr.toFixed(2)}</b></div>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">${gPill("G1 Loc", x.gates.G1_Location)}${gPill("G2 Trig", x.gates.G2_Trigger)}${gPill("G3 Tape", x.gates.G3_Tape)}${gPill("G4 Risk", x.gates.G4_RiskCost)}</div>
+          <div class="mono muted" style="font-size:10.5px">Tape ${x.tape_score >= 0 ? "+" : ""}${x.tape_score} · Δ ${x.delta_pct >= 0 ? "+" : ""}${x.delta_pct}% · Vol ${x.vol_ratio}× · Cost/R ${x.cost_to_r_pct}% · Fresh OB:${x.fresh_ob_count} FVG:${x.fresh_fvg_count}</div>
+          <div class="muted" style="font-size:11px">${x.why} · <i>${x.hold_rule}</i></div>
+          <div class="sig-btns">
+            <button class="btn-ghost" data-fg-chart="${x.symbol}" data-tf="${tf}">Chart &amp; Memo</button>
+            <button class="btn-up" data-fg-paper='${encodeURIComponent(JSON.stringify({ id: x.symbol, symbol: x.symbol, sector: x.sector, horizon: x.horizon, direction: x.direction, strategy: x.setup, entry: x.entry, stop: x.stop, t2: x.target, net_rr: x.net_rr }))}'>Paper</button>
+          </div>
+        </div>`;
+      };
+
+      el.innerHTML = `
+        <div class="sec-head" style="margin-top:0">
+          <div>
+            <h2>FLOWTRENDSWIP <span>4-GATE STRICT (NO-FP)</span> + SCALPING</h2>
+            <div class="muted" style="font-size:12px">Ported from <code>FlowTrendSwip_4Gate_Strict_Scalp.pine</code> to ATR-normalized NSE stocks · TradeFinder <b>R-Factor</b> + order-block.com <b>FRESH Unmitigated OB/FVG</b></div>
+          </div>
+          <div class="seg" id="fgSeg">
+            <button data-fgh="INTRADAY" class="${S.fgHor === "INTRADAY" ? "on" : ""}">Intraday 5m (Scalp + 4-Gate)</button>
+            <button data-fgh="SWING" class="${S.fgHor === "SWING" ? "on" : ""}">Swing 1d (4-Gate OB/FVG)</button>
+          </div>
+        </div>
+        <div class="card" style="margin-bottom:12px;display:flex;gap:18px;flex-wrap:wrap;align-items:center" class="mono">
+          <div><small class="muted">Scanned</small><br><b class="mono">${fg.scanned} stocks</b></div>
+          <div><small class="muted">Passed No-FP</small><br><b class="mono up">${fg.total_passed}</b></div>
+          <div><small class="muted">Strict 4/4 Gates</small><br><b class="mono blue">${fg.strict_4_of_4}</b></div>
+          <div><small class="muted">Showing</small><br><b class="mono">${fg.longs.length}/5 Long · ${fg.shorts.length}/5 Short</b></div>
+        </div>
+        <div class="sec-head"><h2>TOP <span>4-GATE LONG</span> (${fg.longs.length}/5)</h2></div>
+        ${fg.longs.length ? `<div class="sig-grid">${fg.longs.map(fgCard).join("")}</div>` : `<div class="card muted">No ${fg.horizon} stocks passed all 4 No-FP gates on the LONG side right now. Zero false positives forced.</div>`}
+        <div class="sec-head"><h2>TOP <span class="down">4-GATE SHORT</span> (${fg.shorts.length}/5)</h2></div>
+        ${fg.shorts.length ? `<div class="sig-grid">${fg.shorts.map(fgCard).join("")}</div>` : `<div class="card muted">No ${fg.horizon} stocks passed all 4 No-FP gates on the SHORT side right now.</div>`}
+        ${fg.top_rfactor.length ? `
+          <div class="sec-head"><h2>TRADEFINDER <span class="amber">R-FACTOR</span> SPIKE LEADERBOARD</h2></div>
+          <div class="card"><div class="tw"><table class="tbl"><thead><tr><th>Symbol</th><th>Dir</th><th>Mode</th><th>Setup</th><th>R-Factor</th><th>Tape</th><th>Δ %</th><th>Vol×</th><th>Gates</th><th>Net R:R</th></tr></thead><tbody>
+            ${fg.top_rfactor.map((r) => `<tr><td><b class="sym-link" data-sym="${r.symbol}" data-tf="${r.horizon === "INTRADAY" ? "5m" : "1d"}" style="cursor:pointer">${r.symbol}</b></td><td><span class="pill ${r.direction === "LONG" ? "up" : "down"}">${r.direction}</span></td><td>${r.mode}</td><td style="font-family:Inter">${r.setup}</td><td class="amber"><b>${r.r_factor}</b></td><td>${r.tape_score >= 0 ? "+" : ""}${r.tape_score}</td><td>${r.delta_pct >= 0 ? "+" : ""}${r.delta_pct}%</td><td>${r.vol_ratio}×</td><td>${r.gates_passed}/4</td><td>${r.net_rr}</td></tr>`).join("")}
+          </tbody></table></div></div>` : ""}`;
+
+      el.querySelectorAll("#fgSeg button").forEach((b) => (b.onclick = () => { S.fgHor = b.dataset.fgh; renderFourGate(); }));
+      el.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, x.dataset.tf)));
+      el.querySelectorAll("[data-fg-chart]").forEach((b) => (b.onclick = () => openStock(b.dataset.fgChart, b.dataset.tf)));
+      el.querySelectorAll("[data-fg-paper]").forEach((b) => (b.onclick = () => openTicketModal(JSON.parse(decodeURIComponent(b.dataset.fgPaper)))));
+    } catch (e) {
+      el.innerHTML = `<div class="card down">4-Gate scan failed: ${e.message}</div>`;
+    }
   }
 
   // ===================== 2. SECTOR BUBBLE HORIZON & MACRO =====================

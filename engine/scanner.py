@@ -306,9 +306,10 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
     reg = classify_reg = RG.classify_market(nifty_df, vix_df, breadth_pct)
     m_reads = CO.macro_readings(macro_dfs)
 
-    # Sector Horizon Map (exact market-lab bubble horizon metrics!)
+    # Sector Horizon Map (exact market-lab bubble horizon metrics + TradeFinder RRG phase!)
     sectors_out = []
     sec_rs_map = {}
+    sec_phase_map = {}
     for sd in SECTORS:
         s_name = sd["name"]
         mem = [m for m in movers if m["sector"] == s_name]
@@ -320,10 +321,13 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         d1, w1, m1, m3 = _mv(1, "chg1d"), _mv(5, "chg1w"), _mv(21, "chg1m"), _mv(63, "chg3m")
         rs3m = round(m3 - nifty_roc63, 1) if nifty_roc63 is not None else 0.0
         sec_rs_map[s_name] = rs3m
+        rot_phase = AG._sector_rotation_phase(m1, m3, nifty_1m, nifty_roc63 or 0.0)
+        sec_phase_map[s_name] = rot_phase
         beating_n = sum(1 for x in mem if x["chg1d"] > nifty_1d)
         sectors_out.append({
             "name": s_name, "index": sd["index"], "group": sd["group"], "count": len(mem),
             "chg1d": d1, "chg1w": w1, "chg1m": m1, "chg3m": m3, "rs3m": rs3m,
+            "rotation_phase": rot_phase,
             "vs_nifty_1d": round(d1 - nifty_1d, 2),
             "vs_nifty_1w": round(w1 - nifty_1w, 2),
             "vs_nifty_1m": round(m1 - nifty_1m, 2),
@@ -365,6 +369,8 @@ def build_scan_payload(stock_dfs: dict[str, pd.DataFrame], intra_dfs: dict[str, 
         all_sw, intra_long_cands, intra_short_cands,
         stock_dfs, intra_dfs, classify_reg,
         fetch_live_catalysts=use_live_catalysts,
+        nifty_df=nifty_df,
+        sector_phases=sec_phase_map,
     )
     swing_top5 = curated["swing_top5"]
     intra_longs = curated["intraday_longs"]

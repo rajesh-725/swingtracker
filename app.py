@@ -18,6 +18,7 @@ from engine import backtest as BT
 from engine import correlations as CO
 from engine import deals as DL
 from engine import entry_exit as EE
+from engine import four_gate as FG
 from engine import intraday_replay as IR
 from engine import market as M
 from engine import news as NW
@@ -292,6 +293,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"trades": trades, "intel": PL.intelligence(trades), "config": PL.load_config()})
             if p == "/api/validation":
                 return self._send_json(AP.get_validation_summary())
+            if p == "/api/four-gate":
+                ctx = _load_context(False)
+                hor = qs.get("horizon", ["INTRADAY"])[0].upper()
+                sc = _get_scan(False)
+                sec_rs = {s["name"]: s.get("vs_nifty_1m", 0.0) for s in (sc.get("sectors") or [])}
+                return self._send_json(FG.scan_universe(ctx["stocks"], ctx["intra"], horizon=hor, sector_rs_map=sec_rs, reg=sc.get("regime")))
             if p == "/api/past-signals":
                 ctx = _load_context(False)
                 d_filt = qs.get("date", ["ALL"])[0]

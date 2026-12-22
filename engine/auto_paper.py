@@ -427,7 +427,7 @@ def backfill_past_swing_signals(stock_dfs: dict[str, pd.DataFrame], macro_dfs: d
                 sigs, _ = SC.evaluate_swing(st, sub, n_roc63, reg, None, m_tag, m_note)
                 sw_cands.extend(sigs)
 
-            curated = AG.curate_desk(sw_cands, [], [], sliced_stocks, {}, reg, fetch_live_catalysts=False)
+            curated = AG.curate_desk(sw_cands, [], [], sliced_stocks, {}, reg, fetch_live_catalysts=False, nifty_df=n_sub)
             for sig in curated["swing_top5"]:
                 k = _trade_key(sig)
                 if k in trades:

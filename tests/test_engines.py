@@ -10,6 +10,7 @@ from engine import alerts as AL
 from engine import auto_paper as AP
 from engine import backtest as BT
 from engine import entry_exit as EE
+from engine import four_gate as FG
 from engine import intraday_replay as IR
 from engine import news as NW
 from engine import pipeline as PL
@@ -217,6 +218,28 @@ class TestSwingTrackerV2(unittest.TestCase):
         from collections import Counter
         sec_counts = Counter(x["sector"] for x in out["swing_top5"])
         self.assertTrue(all(v <= 2 for v in sec_counts.values()))
+
+    def test_distribution_cash_gate_and_four_gate_engine(self):
+        # Declining Nifty below EMA20 & EMA50 with weak breadth MUST trigger stand_aside_longs
+        up = make_bars(180, 22000, 12)
+        dn_rows = []
+        px = float(up["close"].iloc[-1])
+        t0 = up.index[-1]
+        for i in range(1, 25):
+            px -= 18.0
+            dn_rows.append((t0 + timedelta(days=i), px + 8, px + 14, px - 12, px, 150_000))
+        nifty_dist = pd.concat([up, pd.DataFrame(dn_rows, columns=["dt", "open", "high", "low", "close", "volume"]).set_index("dt")])
+        r = RG.classify_market(nifty_dist, None, 32.0)
+        self.assertIn(r["regime"], ("DISTRIBUTION", "TREND_DOWN"))
+        self.assertTrue(r["stand_aside_longs"])
+
+        # 4-Gate No-FP & Scalp stock engine runs cleanly on Swing (1d) and Intraday (5m)
+        df_sw = make_bars(140, 1000.0, 2.0, swing_amp=10.0)
+        fg_sw = FG.scan_universe({"TCS": df_sw}, {}, horizon="SWING", sector_rs_map={"IT": 3.0}, reg=r)
+        self.assertEqual(fg_sw["horizon"], "SWING")
+        self.assertEqual(fg_sw["scanned"], 1)
+        self.assertLessEqual(len(fg_sw["longs"]), 5)
+        self.assertLessEqual(len(fg_sw["shorts"]), 5)
 
 
 if __name__ == "__main__":
