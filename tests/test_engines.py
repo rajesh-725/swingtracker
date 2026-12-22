@@ -9,6 +9,7 @@ from engine import alerts as AL
 from engine import auto_paper as AP
 from engine import backtest as BT
 from engine import entry_exit as EE
+from engine import intraday_replay as IR
 from engine import news as NW
 from engine import pipeline as PL
 from engine import portfolio_tools as PT
@@ -146,6 +147,41 @@ class TestSwingTrackerV2(unittest.TestCase):
         self.assertEqual(tax["stcg_est_tax"], 2000)
         gap = QX.gap_study("TEST", df, min_gap_pct=0.2)
         self.assertIn("up_gaps", gap)
+
+    def test_intraday_replay_zero_lookahead_and_flat_by(self):
+        # Build 2 realistic NSE 5m days (09:15 to 15:25 IST = 75 bars/day) with breakout on day 2
+        rows = []
+        for d_idx, day in enumerate([(2026, 12, 21), (2026, 12, 22)]):
+            base = 1000.0 if d_idx == 0 else 1002.0
+            for b in range(75):
+                mins = 9 * 60 + 15 + b * 5
+                hh, mm = divmod(mins, 60)
+                dt_utc = datetime(day[0], day[1], day[2], hh, mm, tzinfo=timezone(timedelta(hours=5, minutes=30))).astimezone(timezone.utc)
+                if d_idx == 0:
+                    px = base + math.sin(b / 4.0) * 3.0
+                    o, c = px, px + 0.4
+                    h, l = max(o, c) + 1.0, min(o, c) - 1.0
+                    vol = 20_000
+                else:
+                    # Clean OR range (bars 0..2), then breakout above ORH on bar 5 with volume surge
+                    if b < 4:
+                        o, c, h, l, vol = base, base + 0.5, base + 2.0, base - 2.0, 20_000
+                    elif b == 5:
+                        o, c, h, l, vol = base + 0.8, base + 4.5, base + 5.0, base + 0.5, 90_000
+                    else:
+                        drift = (b - 5) * 0.4
+                        o, c, h, l, vol = base + 4.5 + drift, base + 4.9 + drift, base + 5.5 + drift, base + 4.0 + drift, 30_000
+                rows.append((dt_utc, o, h, l, c, vol))
+        df5 = pd.DataFrame(rows, columns=["dt", "open", "high", "low", "close", "volume"]).set_index("dt")
+        rep = IR.replay_session({"RELIANCE": df5}, None, None, days=1, target_date="2026-12-22")
+        self.assertEqual(rep["dates"], ["2026-12-22"])
+        self.assertIn("summary", rep)
+        self.assertGreater(rep["cost_pct"], 0.0)
+        for t in rep["trades"]:
+            # Entry MUST be strictly after signal bar and exit MUST be <= 15:15 IST
+            self.assertGreater(t["entry_time"], t["signal_time"])
+            self.assertLessEqual(t["exit_time"], "15:15")
+            self.assertGreater(t["cost_inr"], 0)
 
 
 if __name__ == "__main__":

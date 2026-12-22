@@ -18,6 +18,7 @@ from engine import backtest as BT
 from engine import correlations as CO
 from engine import deals as DL
 from engine import entry_exit as EE
+from engine import intraday_replay as IR
 from engine import market as M
 from engine import news as NW
 from engine import pipeline as PL
@@ -291,6 +292,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"trades": trades, "intel": PL.intelligence(trades), "config": PL.load_config()})
             if p == "/api/validation":
                 return self._send_json(AP.get_validation_summary())
+            if p == "/api/intraday-replay":
+                ctx = _load_context(qs.get("fresh", ["0"])[0] == "1")
+                days_n = int(qs.get("days", ["1"])[0])
+                t_date = qs.get("date", [None])[0]
+                return self._send_json(IR.replay_session(ctx["intra"], ctx["macro"].get("nifty"), ctx["macro"].get("vix"), days=days_n, target_date=t_date))
             return super().do_GET()
         except Exception as e:
             return self._send_json({"error": str(e)}, 500)

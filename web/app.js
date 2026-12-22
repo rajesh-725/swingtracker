@@ -886,6 +886,24 @@
 
     el.innerHTML = `
       <div class="sec-head" style="margin-top:0">
+        <h2>LIVE INTRADAY <span>5M MARKET REPLAY</span> (ZERO LOOKAHEAD)</h2>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select id="irDays" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+            <option value="1" selected>Today (1d)</option>
+            <option value="5">Last 5 Days</option>
+            <option value="10">Last 10 Days</option>
+          </select>
+          <button class="btn-up" id="runIrBtn">Run Intraday Replay</button>
+        </div>
+      </div>
+
+      <div class="card" id="irBox" style="margin-bottom:14px">
+        <div class="muted" style="font-size:12px">
+          Click <b>Run Intraday Replay</b> to walk today's real 5-minute NSE bars chronologically (<b>09:30 → 15:05 IST</b>). At each bar <code>k</code>, the engine feeds only <code>bars[:k+1]</code> into the live scanner, fills at bar <code>k+1 OPEN</code>, applies conservative <b>stop-first</b> + <b>gap-through-stop</b>, enforces mandatory <b>15:15 IST flat-by</b>, and deducts full Indian <b>MIS charges</b>.
+        </div>
+      </div>
+
+      <div class="sec-head">
         <h2>SELF-PAPER <span>VALIDATION</span> · FORWARD TRACKER</h2>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span class="mono muted" style="font-size:11px">Last sync: ${d.last_sync || "Never"} · Scans: ${d.runs}</span>
@@ -953,6 +971,75 @@
     `;
 
     el.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "1d")));
+    $("runIrBtn").onclick = async () => {
+      const btn = $("runIrBtn");
+      btn.disabled = true; btn.textContent = "Replaying 5m...";
+      const box = $("irBox");
+      box.innerHTML = `<div class="boot" style="padding:18px"><div class="spin"></div>Walking real 5m NSE bars chronologically (zero lookahead)...</div>`;
+      try {
+        const ir = await apiGet(`/api/intraday-replay?days=${+$("irDays").value}`);
+        if (ir.error) { box.innerHTML = `<div class="down">${ir.error}</div>`; return; }
+        const sm = ir.summary;
+        const vTone = sm.net_inr > 0 ? "up" : sm.net_inr < 0 ? "down" : "amber";
+        const irCurveSvg = (curve) => {
+          if (!curve || curve.length < 2) return "";
+          const W = 760, H = 150, pL = 56, pR = 12, pT = 14, pB = 22;
+          const ys = [0, ...curve.map((x) => x.cum_inr)];
+          const mn = Math.min(...ys) - 200, mx = Math.max(...ys) + 200;
+          const xO = (i) => pL + (i / (curve.length - 1)) * (W - pL - pR);
+          const yO = (v) => pT + ((mx - v) / Math.max(100, mx - mn)) * (H - pT - pB);
+          const path = curve.map((c, i) => `${i ? "L" : "M"} ${xO(i)},${yO(c.cum_inr)}`).join(" ");
+          const col = curve[curve.length - 1].cum_inr >= 0 ? "#22c55e" : "#f43f5e";
+          return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--canvas);border-radius:8px;margin-top:8px">
+            <line x1="${pL}" x2="${W - pR}" y1="${yO(0)}" y2="${yO(0)}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="4 4"/>
+            <path d="${path}" fill="none" stroke="${col}" stroke-width="2.2"/>
+            <text x="6" y="${yO(mx) + 10}" fill="#7c879b" font-size="9.5" font-family="monospace">${fmtInr(mx, 0)}</text>
+            <text x="6" y="${yO(0) + 3}" fill="#7c879b" font-size="9.5" font-family="monospace">₹0</text>
+            <text x="6" y="${yO(mn) - 2}" fill="#7c879b" font-size="9.5" font-family="monospace">${fmtInr(mn, 0)}</text>
+            <text x="${pL}" y="${H - 6}" fill="#7c879b" font-size="9.5" font-family="monospace">${curve[0].label}</text>
+            <text x="${W - 95}" y="${H - 6}" fill="#7c879b" font-size="9.5" font-family="monospace">${curve[curve.length - 1].label}</text>
+          </svg>`;
+        };
+        const irGrp = (title, rows) => rows.length ? `
+          <div class="card">
+            <div class="h" style="margin-bottom:6px">${title}</div>
+            <div class="tw"><table class="tbl"><thead><tr><th>Group</th><th>Trades</th><th>Win %</th><th>Avg R</th><th>Net ₹</th></tr></thead><tbody>
+              ${rows.map((r) => `<tr><td><b>${r.key}</b></td><td>${r.trades}</td><td>${r.win_pct}%</td><td class="${cls(r.avg_r)}">${r.avg_r >= 0 ? "+" : ""}${r.avg_r}R</td><td class="${cls(r.net_inr)}"><b>${fmtInr(r.net_inr)}</b></td></tr>`).join("")}
+            </tbody></table></div>
+          </div>` : "";
+        box.innerHTML = `
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="pill ${vTone}">${sm.verdict}</span>
+            <b>${ir.dates.join(", ")}</b>
+            <span class="mono muted" style="font-size:11px">${ir.stocks_replayed} active NSE stocks · ₹${fmt(ir.notional_inr, 0)}/trade · MIS cost ${ir.cost_pct}% round-trip · 15:15 IST flat-by</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:10px" class="mono">
+            <div class="card" style="padding:10px"><small class="muted">Trades (W/L)</small><br><b style="font-size:16px">${sm.trades} (${sm.wins}/${sm.losses})</b></div>
+            <div class="card" style="padding:10px"><small class="muted">Win Rate</small><br><b style="font-size:16px">${sm.win_pct}%</b></div>
+            <div class="card" style="padding:10px"><small class="muted">Gross P&amp;L</small><br><b style="font-size:16px" class="${cls(sm.gross_inr)}">${fmtInr(sm.gross_inr)}</b></div>
+            <div class="card" style="padding:10px"><small class="muted">MIS Charges</small><br><b style="font-size:16px" class="down">-${fmtInr(sm.cost_inr)}</b></div>
+            <div class="card" style="padding:10px"><small class="muted">NET P&amp;L</small><br><b style="font-size:16px" class="${cls(sm.net_inr)}">${fmtInr(sm.net_inr)}</b></div>
+            <div class="card" style="padding:10px"><small class="muted">Profit Factor</small><br><b style="font-size:16px" class="amber">${sm.pf ?? "—"}</b></div>
+            <div class="card" style="padding:10px"><small class="muted">Avg R</small><br><b style="font-size:16px" class="${cls(sm.avg_r)}">${sm.avg_r >= 0 ? "+" : ""}${sm.avg_r}R</b></div>
+            <div class="card" style="padding:10px"><small class="muted">Max DD</small><br><b style="font-size:16px" class="down">${fmtInr(sm.max_dd_inr)}</b></div>
+          </div>
+          ${irCurveSvg(ir.curve)}
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px">
+            ${irGrp("By Intraday Strategy", ir.by_strategy)}
+            ${irGrp("Long vs Short", ir.by_direction)}
+            ${irGrp("By Entry Hour (IST)", ir.by_hour)}
+          </div>
+          <div class="h" style="margin:12px 0 6px">Trade-by-Trade Replay (${ir.trades.length})</div>
+          <div class="tw"><table class="tbl"><thead><tr><th>Date</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Sig→In→Out IST</th><th>Entry</th><th>SL</th><th>T2</th><th>Exit</th><th>Reason</th><th>Gross</th><th>Chg</th><th>Net ₹</th><th>R</th><th>MFE/MAE</th></tr></thead><tbody>
+            ${ir.trades.map((t) => `<tr><td>${t.date.slice(5)}</td><td><b class="sym-link" data-sym="${t.symbol}" style="cursor:pointer">${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td class="mono">${t.signal_time}→${t.entry_time}→${t.exit_time}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.exit}</td><td class="muted">${t.reason}</td><td class="${cls(t.gross_inr)}">${fmtInr(t.gross_inr)}</td><td class="muted">${fmtInr(t.cost_inr)}</td><td class="${cls(t.net_inr)}"><b>${fmtInr(t.net_inr)}</b></td><td class="${cls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${t.r_mult}R</td><td class="muted">+${t.mfe_r}/-${t.mae_r}</td></tr>`).join("") || `<tr><td colspan="15" class="muted" style="text-align:center;padding:14px">No valid intraday setups triggered in this window.</td></tr>`}
+          </tbody></table></div>`;
+        box.querySelectorAll(".sym-link").forEach((x) => (x.onclick = () => openStock(x.dataset.sym, "5m")));
+      } catch (e) {
+        box.innerHTML = `<div class="down">Replay failed: ${e.message}</div>`;
+      } finally {
+        btn.disabled = false; btn.textContent = "Run Intraday Replay";
+      }
+    };
     $("syncValBtn").onclick = async () => {
       $("syncValBtn").disabled = true; $("syncValBtn").textContent = "Syncing...";
       try {
