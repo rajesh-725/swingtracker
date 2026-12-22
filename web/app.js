@@ -1,0 +1,803 @@
+/* SwingTracker v2 — Vanilla JS UI (market-lab visuals + TradingView lightweight-charts + day-trader-skill pipeline) */
+(() => {
+  const S = {
+    tab: "smart",
+    preset: "STRICT",
+    horizon: "today",
+    scan: null,
+    universe: [],
+    corr: null,
+    tvChart: null,
+    activeSymbol: "BANKBARODA",
+    btSym: "BANKBARODA",
+    btExit: "rr2_20",
+    labStrat: "Pullback to 20 EMA",
+    labExit: "rr3_40",
+    tmSeed: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (v, d = 1) => (v == null || !isFinite(v) ? "—" : Number(v).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
+  const fmtInr = (v, d = 0) => (v == null || !isFinite(v) ? "—" : `₹${fmt(v, d)}`);
+  const pct = (v, d = 2) => (v == null || !isFinite(v) ? "—" : `${v >= 0 ? "+" : ""}${Number(v).toFixed(d)}%`);
+  const cls = (v) => ((v || 0) >= 0 ? "up" : "down");
+
+  function toast(msg, tone = "ok") {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = `toast ${tone}`;
+    el.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => (el.hidden = true), 3800);
+  }
+
+  async function apiGet(url) {
+    const r = await fetch(url);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    return d;
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    return d;
+  }
+
+  // IST Clock
+  function tickClock() {
+    const n = new Date(Date.now() + 19800 * 1000);
+    const t = `${String(n.getUTCHours()).padStart(2, "0")}:${String(n.getUTCMinutes()).padStart(2, "0")}:${String(n.getUTCSeconds()).padStart(2, "0")} IST`;
+    const m = n.getUTCHours() * 60 + n.getUTCMinutes(), day = n.getUTCDay();
+    const sess = day >= 1 && day <= 5 ? (m >= 555 && m < 570 ? "OPEN AUCTION" : m >= 570 && m < 675 ? "MORNING DRIVE" : m >= 675 && m < 810 ? "MIDDAY CHOP" : m >= 810 && m < 930 ? "POWER HOUR" : "CLOSED") : "CLOSED";
+    $("clockLine").textContent = `${t} · ${sess}${S.scan ? ` · ${S.scan.status} (${S.scan.scanned})` : ""}`;
+  }
+  setInterval(tickClock, 1000);
+  tickClock();
+
+  // Theme toggle (dark default like market-lab)
+  if (localStorage.getItem("st-theme") === "light") document.documentElement.classList.remove("dark");
+  const syncThemeBtn = () => { $("themeBtn").textContent = document.documentElement.classList.contains("dark") ? "Light" : "Dark"; };
+  syncThemeBtn();
+  $("themeBtn").onclick = () => {
+    document.documentElement.classList.toggle("dark");
+    localStorage.setItem("st-theme", document.documentElement.classList.contains("dark") ? "dark" : "light");
+    syncThemeBtn();
+    if (S.scan) drawSmartMoney();
+  };
+
+  // Navigation
+  function showTab(tab) {
+    S.tab = tab;
+    document.querySelectorAll("#mainNav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+    document.querySelectorAll(".tab-view").forEach((el) => (el.hidden = el.id !== `tab-${tab}`));
+    if (tab === "smart" && S.scan) renderSmart();
+    if (tab === "sector" && S.scan) renderSector();
+    if (tab === "lab") renderLab();
+    if (tab === "journal") renderJournal();
+  }
+  document.querySelectorAll("#mainNav button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+
+  // Presets
+  document.querySelectorAll("#presetSeg button").forEach((b) => {
+    b.onclick = () => {
+      S.preset = b.dataset.preset;
+      document.querySelectorAll("#presetSeg button").forEach((x) => x.classList.toggle("on", x === b));
+      loadScan(false);
+    };
+  });
+  $("refreshBtn").onclick = () => loadScan(true);
+
+  // Search
+  const gSearch = $("globalSearch"), sDrop = $("searchDrop");
+  gSearch.oninput = () => {
+    const q = gSearch.value.trim().toLowerCase();
+    if (!q) { sDrop.style.display = "none"; return; }
+    const hits = S.universe.filter((u) => u.symbol.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)).slice(0, 10);
+    sDrop.innerHTML = hits.map((h) => `<div data-sym="${h.symbol}"><span><b>${h.symbol}</b> <small class="muted">${h.name.slice(0, 22)}</small></span><span class="muted">${h.sector}</span></div>`).join("");
+    sDrop.style.display = hits.length ? "block" : "none";
+    sDrop.querySelectorAll("div").forEach((d) => (d.onmousedown = () => { openStock(d.dataset.sym, "1d"); sDrop.style.display = "none"; gSearch.value = ""; }));
+  };
+  gSearch.onblur = () => setTimeout(() => (sDrop.style.display = "none"), 150);
+
+  async function loadScan(fresh = false) {
+    try {
+      if (!S.scan) $("boot").hidden = false;
+      S.scan = await apiGet(`/api/scan?preset=${S.preset}${fresh ? "&fresh=1" : ""}`);
+      $("boot").hidden = true;
+      tickClock();
+      showTab(S.tab);
+    } catch (e) {
+      $("boot").innerHTML = `<div class="down"><b>Scan failed:</b> ${e.message}</div>`;
+    }
+  }
+
+  // ===================== 1. SMART MONEY & TODAY'S PICKS =====================
+  function signalCardHtml(sig) {
+    const long = sig.direction === "LONG";
+    return `
+      <div class="sig-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <b class="sym-link" data-sym="${sig.symbol}" data-tf="${sig.horizon === "INTRADAY" ? "5m" : "1d"}" style="font-size:15px;cursor:pointer">${sig.symbol}</b>
+              <span class="pill ${long ? "up" : "down"}">${sig.direction}</span>
+              <span class="pill">${sig.sector}</span>
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:2px">${sig.strategy} · ${sig.wyckoff || ""}</div>
+          </div>
+          <div style="text-align:right">
+            <div class="mono" style="font-weight:700">${fmtInr(sig.ltp, 1)}</div>
+            <div class="mono ${cls(sig.chg1d)}" style="font-size:11px;font-weight:600">${pct(sig.chg1d)}</div>
+          </div>
+        </div>
+        <div class="sig-lvls">
+          <div><span>Entry</span><b class="blue">${sig.entry.toFixed(1)}</b></div>
+          <div><span>Stop</span><b class="down">${sig.stop.toFixed(1)}</b></div>
+          <div><span>Target 2</span><b class="up">${sig.t2.toFixed(1)}</b></div>
+          <div><span>Net R:R</span><b class="amber">${sig.net_rr.toFixed(2)}</b></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px">
+          <span class="mono"><b class="up">${sig.score >= 0 ? "+" : ""}${sig.score}</b> · ${sig.agree}/7 aligned</span>
+          <span class="mono muted">Vol ${sig.vol_x}×${sig.rs63 != null ? ` · RS ${sig.rs63 >= 0 ? "+" : ""}${sig.rs63}%` : ""}</span>
+        </div>
+        <div class="muted" style="font-size:11px">${sig.trigger_note}</div>
+        <div class="sig-btns">
+          <button class="btn-ghost" data-act="chart" data-sym="${sig.symbol}" data-tf="${sig.horizon === "INTRADAY" ? "5m" : "1d"}">Chart &amp; Memo</button>
+          <button class="btn-ghost" data-act="tm" data-id="${encodeURIComponent(sig.id)}">Time Machine</button>
+          <button class="btn-up" data-act="paper" data-id="${encodeURIComponent(sig.id)}">Paper</button>
+        </div>
+      </div>`;
+  }
+
+  function bindSignalCards(root, allSigs) {
+    root.querySelectorAll(".sym-link").forEach((el) => (el.onclick = () => openStock(el.dataset.sym, el.dataset.tf)));
+    root.querySelectorAll("button[data-act='chart']").forEach((b) => (b.onclick = () => openStock(b.dataset.sym, b.dataset.tf)));
+    root.querySelectorAll("button[data-act='tm']").forEach((b) => {
+      b.onclick = () => {
+        const sig = allSigs.find((x) => encodeURIComponent(x.id) === b.dataset.id);
+        if (sig) { S.tmSeed = sig; S.btSym = sig.symbol; showTab("lab"); }
+      };
+    });
+    root.querySelectorAll("button[data-act='paper']").forEach((b) => {
+      b.onclick = () => {
+        const sig = allSigs.find((x) => encodeURIComponent(x.id) === b.dataset.id);
+        if (sig) openTicketModal(sig);
+      };
+    });
+  }
+
+  function drawSmartMoney() {
+    const cv = $("smCanvas");
+    if (!cv || !S.scan) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth || 700, h = cv.clientHeight || 290;
+    cv.width = w * dpr; cv.height = h * dpr;
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dark = document.documentElement.classList.contains("dark");
+    ctx.fillStyle = dark ? "#020408" : "#f8fafc";
+    ctx.fillRect(0, 0, w, h);
+
+    const midY = h / 2;
+    ctx.strokeStyle = dark ? "rgba(59,130,246,0.45)" : "rgba(37,99,235,0.45)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(w, midY); ctx.stroke();
+
+    const movers = S.scan.movers || [];
+    const maxAbs = Math.max(2.5, ...movers.map((m) => Math.abs(m.chg1d)));
+    movers.forEach((m, i) => {
+      const yEnd = midY - (m.chg1d / maxAbs) * (h * 0.42);
+      const yMid = midY - (m.chg_open / maxAbs) * (h * 0.25);
+      const isUp = m.chg1d >= 0;
+      ctx.strokeStyle = isUp ? "rgba(34,197,94,0.28)" : "rgba(244,63,94,0.28)";
+      ctx.lineWidth = Math.abs(m.chg1d) > 2.0 ? 1.8 : 0.9;
+      ctx.beginPath();
+      ctx.moveTo(14, midY);
+      ctx.bezierCurveTo(w * 0.35, midY, w * 0.55, yMid, w - 18, yEnd);
+      ctx.stroke();
+      ctx.fillStyle = isUp ? "#22c55e" : "#f43f5e";
+      ctx.beginPath();
+      ctx.arc(w - 18, yEnd, Math.abs(m.chg1d) > 2.0 ? 3.2 : 1.7, 0, Math.PI * 2);
+      ctx.fill();
+      if (i < 5 || i >= movers.length - 5) {
+        ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+        ctx.fillStyle = dark ? "#cbd5e1" : "#1e293b";
+        ctx.fillText(m.symbol, w - 90, yEnd + 3);
+      }
+    });
+    ctx.font = "700 10px 'JetBrains Mono', monospace";
+    ctx.fillStyle = "#3b82f6";
+    ctx.fillText("OPEN / PREV CLOSE 0%", 14, midY - 6);
+  }
+
+  function renderSmart() {
+    const s = S.scan, r = s.regime;
+    const permPill = (k, v) => `<span class="pill ${v === "ENABLED" ? "up" : v === "BLOCKED" ? "down" : "amber"}">${k}: ${v}</span>`;
+    const allSigs = [...s.swing_longs, ...s.swing_shorts, ...s.intraday];
+    const topMovers = [...s.movers.slice(0, 6), ...s.movers.slice(-6).reverse()];
+
+    const el = $("tab-smart");
+    el.innerHTML = `
+      <div class="regime-bar">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="pill ${r.regime === "TREND_UP" ? "up" : r.regime === "TREND_DOWN" ? "down" : "amber"}">REGIME: ${r.regime} (${r.confidence_pct}%)</span>
+            <span class="mono muted" style="font-size:11px">As of ${s.as_of} · ${s.scanned} NSE stocks · ${s.suppressed} low-quality filtered</span>
+          </div>
+          <div style="margin-top:5px;font-size:12.5px">${r.guidance}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+            ${permPill("Breakouts", r.permissions.breakout)}
+            ${permPill("Pullbacks", r.permissions.pullback)}
+            ${permPill("Mean-Rev", r.permissions.mean_rev)}
+            ${permPill("Intraday ORB", r.permissions.orb)}
+          </div>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap" class="mono">
+          <div><div class="h">Nifty 50</div><b style="font-size:16px">${fmt(r.nifty_close, 1)}</b> <span class="${cls(r.nifty_chg1d)}">${pct(r.nifty_chg1d)}</span></div>
+          <div><div class="h">India VIX</div><b style="font-size:16px">${r.india_vix ?? "—"}</b> <span class="muted">${r.vix_chg5d != null ? `5d ${pct(r.vix_chg5d, 1)}` : ""}</span></div>
+          <div><div class="h">ER10</div><b style="font-size:16px;color:var(--blue)">${r.er10}</b></div>
+          <div><div class="h">Breadth</div><b style="font-size:16px" class="${r.breadth_adv_pct >= 50 ? "up" : "down"}">${r.breadth_adv_pct}%</b></div>
+        </div>
+      </div>
+
+      <div class="sm-wrap">
+        <div class="sm-top">
+          <div>
+            <span class="cond" style="font-size:22px;font-weight:800;letter-spacing:.5px">SMART MONEY <span class="blue">DISPLACEMENT FLOW</span></span>
+            <span class="muted" style="margin-left:10px;font-size:11.5px">Every liquid Nifty / F&amp;O stock vs prior close · click any ticker for Chart &amp; IC Memo</span>
+          </div>
+          <div class="tally">
+            <div><span class="h">Bullish</span><br><b class="up">${s.adv}</b></div>
+            <div><span class="h">Bearish</span><br><b class="down">${s.dec}</b></div>
+          </div>
+        </div>
+        <div class="sm-grid">
+          <div class="sec-bars">
+            ${s.sectors.slice(0, 12).map((sec) => {
+              const w = Math.min(100, Math.abs(sec.chg1d) * 28);
+              return `<div class="sec-bar-row" data-sec="${sec.name}">
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sec.name}</span>
+                <div class="b"><i style="width:${w}%;background:${sec.chg1d >= 0 ? "var(--up)" : "var(--down)"}"></i></div>
+                <span class="mono ${cls(sec.chg1d)}" style="text-align:right;font-size:10.5px">${pct(sec.chg1d, 1)}</span>
+              </div>`;
+            }).join("")}
+          </div>
+          <canvas id="smCanvas"></canvas>
+          <div class="mov-cards">
+            ${topMovers.map((m) => `
+              <div class="mov-card" data-sym="${m.symbol}">
+                <div><b>${m.symbol}</b> <small class="muted">${m.sector}</small></div>
+                <div class="mono ${cls(m.chg1d)}" style="font-weight:700">${pct(m.chg1d)}</div>
+                <div class="muted" style="font-size:10px">${m.swept || `Vol ${m.vol_x}×`} · RS ${m.rs63 >= 0 ? "+" : ""}${m.rs63}%</div>
+                <div class="mono muted" style="font-size:10px;text-align:right">${fmtInr(m.ltp, 1)}</div>
+              </div>`).join("")}
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <h2>TOP SWING <span>LONGS</span> (${s.swing_longs.length})</h2>
+        <span class="muted" style="font-size:12px">4-Gate Filtered · Preset: <b>${s.preset}</b> · Cost-adjusted CNC R:R</span>
+      </div>
+      ${s.swing_longs.length ? `<div class="sig-grid">${s.swing_longs.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No swing longs cleared all <b>${s.preset}</b> gates under <b>${r.regime}</b>. Try switching to <b>BAL</b> or <b>RAW</b>.</div>`}
+
+      <div class="sec-head">
+        <h2>BEST INTRADAY <span>5M SETUPS</span> (${s.intraday.length})</h2>
+        <span class="muted" style="font-size:12px">Closed-bar ORB 15m · VWAP Pullback · PDH/PDL Liquidity Sweeps</span>
+      </div>
+      ${s.intraday.length ? `<div class="sig-grid">${s.intraday.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No 5m intraday setups passed <b>${s.preset}</b> right now.</div>`}
+
+      <div class="sec-head">
+        <h2>SHORT / F&amp;O <span class="down">WATCHLIST</span> (${s.swing_shorts.length})</h2>
+        <span class="muted" style="font-size:12px">Use Futures / Options — CNC delivery cannot short</span>
+      </div>
+      ${s.swing_shorts.length ? `<div class="sig-grid">${s.swing_shorts.map(signalCardHtml).join("")}</div>` : `<div class="card muted">No bearish breakdown setups qualified under <b>${s.preset}</b>.</div>`}
+    `;
+    drawSmartMoney();
+    bindSignalCards(el, allSigs);
+    el.querySelectorAll(".mov-card").forEach((c) => (c.onclick = () => openStock(c.dataset.sym, "1d")));
+    el.querySelectorAll(".sec-bar-row").forEach((rEl) => (rEl.onclick = () => showTab("sector")));
+  }
+
+  // ===================== 2. SECTOR BUBBLE HORIZON & MACRO =====================
+  async function renderSector() {
+    const s = S.scan;
+    const el = $("tab-sector");
+    const hk = S.horizon === "today" ? "chg1d" : S.horizon === "w1" ? "chg1w" : S.horizon === "m1" ? "chg1m" : "chg3m";
+    const nVal = s.nifty_perf[S.horizon === "today" ? "today" : S.horizon === "w1" ? "w1" : S.horizon === "m1" ? "m1" : "m3"] || 0;
+    const W = 820, H = 420, padL = 58, padR = 24, padT = 36, padB = 34;
+    const vals = s.sectors.map((x) => x[hk] - nVal);
+    const maxA = Math.max(1.8, ...vals.map((v) => Math.abs(v))) * 1.18;
+    const midY = padT + (H - padT - padB) / 2;
+    const yOf = (diff) => midY - (diff / maxA) * ((H - padT - padB) / 2);
+    const xStep = (W - padL - padR) / Math.max(1, s.sectors.length);
+
+    const bubbles = s.sectors.map((sec, i) => {
+      const diff = sec[hk] - nVal;
+      const cx = padL + xStep * i + xStep / 2;
+      const cy = yOf(diff);
+      const rad = Math.max(18, Math.min(34, 15 + sec.count * 1.3));
+      const up = diff >= 0;
+      const run = diff >= 1.0;
+      return `<g class="bub" data-sec="${sec.name}">
+        ${run ? `<circle class="run" cx="${cx}" cy="${cy}" r="${rad + 4}" fill="none" stroke="#22c55e" stroke-width="1.5"/>` : ""}
+        <circle cx="${cx}" cy="${cy}" r="${rad}" fill="${up ? "rgba(34,197,94,0.22)" : "rgba(244,63,94,0.22)"}" stroke="${up ? "#22c55e" : "#f43f5e"}" stroke-width="1.8"/>
+        <text x="${cx}" y="${cy - 2}" text-anchor="middle" fill="var(--ink)" font-size="10.5" font-weight="700">${sec.name.slice(0, 9)}</text>
+        <text x="${cx}" y="${cy + 10}" text-anchor="middle" fill="${up ? "#22c55e" : "#f43f5e"}" font-size="10" font-family="JetBrains Mono">${diff >= 0 ? "+" : ""}${diff.toFixed(1)}%</text>
+      </g>`;
+    }).join("");
+
+    const runY = yOf(1.0);
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+        <div>
+          <h2 class="cond" style="margin:0;font-size:26px">SECTOR <span class="up">HORIZON MAP</span></h2>
+          <div class="muted" style="font-size:12px">Above glowing NIFTY 50 line = beating the market · click any bubble to inspect top stocks</div>
+        </div>
+        <div class="seg" id="hzSeg">
+          ${[["today", "Today"], ["w1", "1 Week"], ["m1", "1 Month"], ["m3", "3 Months"]].map(([k, l]) => `<button data-hz="${k}" class="${S.horizon === k ? "on" : ""}">${l}</button>`).join("")}
+        </div>
+      </div>
+      <div class="horizon-grid">
+        <div class="card">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--canvas);border-radius:10px">
+            <line x1="${padL}" x2="${W - padR}" y1="${runY}" y2="${runY}" stroke="rgba(34,197,94,0.3)" stroke-dasharray="4 4"/>
+            <text x="${padL + 6}" y="${runY - 5}" fill="#22c55e" font-size="10" font-weight="700">RUNNING ZONE (+1% ahead of Nifty)</text>
+            <line x1="${padL}" x2="${W - padR}" y1="${midY}" y2="${midY}" stroke="#3b82f6" stroke-width="2"/>
+            <rect x="6" y="${midY - 12}" width="50" height="24" rx="5" fill="#2563eb"/>
+            <text x="31" y="${midY + 3}" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700">NIFTY ${pct(nVal, 1)}</text>
+            ${bubbles}
+          </svg>
+        </div>
+        <div class="card" id="secSide">
+          <div class="h">All ${s.sectors.length} Sectors · Relative to Nifty</div>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+            ${s.sectors.map((sec, i) => `
+              <div style="display:grid;grid-template-columns:18px 1fr 68px 54px;gap:6px;align-items:center;font-size:12px;cursor:pointer" data-sec="${sec.name}">
+                <span class="muted mono">${i + 1}</span>
+                <b>${sec.name}</b>
+                <span class="mono muted" style="font-size:10px">Br ${sec.breadth}%</span>
+                <span class="mono ${cls(sec[hk] - nVal)}" style="text-align:right;font-weight:700">${pct(sec[hk] - nVal, 1)}</span>
+              </div>`).join("")}
+          </div>
+          <div id="secDetail" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px" class="muted">Click a sector bubble to see its leading stocks.</div>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <h2>MACRO CROSS-ASSET <span class="blue">CORRELATIONS (60D)</span></h2>
+        <span class="muted" style="font-size:12px">DXY · USD/INR · Brent · Copper · Gold · S&amp;P 500 · US 10Y · India VIX</span>
+      </div>
+      <div class="card" id="corrBox"><div class="muted">Computing 60-day Pearson correlation matrix...</div></div>
+    `;
+
+    el.querySelectorAll("#hzSeg button").forEach((b) => (b.onclick = () => { S.horizon = b.dataset.hz; renderSector(); }));
+    const showSec = (name) => {
+      const sec = s.sectors.find((x) => x.name === name);
+      if (!sec) return;
+      $("secDetail").innerHTML = `<div class="h" style="margin-bottom:6px">${sec.name} Leaders</div>` +
+        sec.leaders.map((l) => `<div style="display:flex;justify-content:space-between;padding:4px 0;cursor:pointer" data-sym="${l.symbol}"><b>${l.symbol}</b><span class="mono ${cls(l.chg1d)}">${pct(l.chg1d)} · RS ${l.rs63 >= 0 ? "+" : ""}${l.rs63}%</span></div>`).join("");
+      $("secDetail").querySelectorAll("[data-sym]").forEach((d) => (d.onclick = () => openStock(d.dataset.sym, "1d")));
+    };
+    el.querySelectorAll(".bub, #secSide [data-sec]").forEach((b) => (b.onclick = () => showSec(b.dataset.sec)));
+
+    if (!S.corr) S.corr = await apiGet("/api/correlations");
+    const c = S.corr;
+    const cBg = (v) => (v == null ? "" : v >= 0.55 ? "background:rgba(34,197,94,0.35)" : v >= 0.28 ? "background:rgba(34,197,94,0.16)" : v <= -0.55 ? "background:rgba(244,63,94,0.35)" : v <= -0.28 ? "background:rgba(244,63,94,0.16)" : "");
+    $("corrBox").innerHTML = `
+      <div class="tw"><table class="tbl">
+        <thead><tr><th>Asset</th>${c.labels.map((l) => `<th>${l.slice(0, 7)}</th>`).join("")}</tr></thead>
+        <tbody>${c.labels.map((rl, i) => `<tr><td><b>${rl}</b></td>${c.matrix[i].map((v) => `<td><div class="corr-cell" style="${cBg(v)}">${v == null ? "—" : v.toFixed(2)}</div></td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>
+      <div class="h" style="margin:14px 0 6px">Sector Macro Thesis Alignment</div>
+      <div class="tw"><table class="tbl">
+        <thead><tr><th>Sector</th><th>DXY</th><th>USD/INR</th><th>Brent</th><th>S&amp;P 500</th><th>VIX</th><th>Thesis</th><th>Driver</th></tr></thead>
+        <tbody>${c.sectors.map((r) => `<tr><td><b>${r.sector}</b></td><td>${r.dxy ?? "—"}</td><td>${r.usdinr ?? "—"}</td><td>${r.brent ?? "—"}</td><td>${r.spx ?? "—"}</td><td>${r.vix ?? "—"}</td><td><span class="pill ${r.thesis === "SUPPORTS" ? "up" : r.thesis === "CONTRADICTS" ? "down" : ""}">${r.thesis}</span></td><td style="font-family:Inter;color:var(--muted)">${r.note}</td></tr>`).join("")}</tbody>
+      </table></div>`;
+  }
+
+  // ===================== 3. SWING LAB & TIME MACHINE =====================
+  async function renderLab() {
+    const el = $("tab-lab");
+    const sig = S.tmSeed;
+    const ep = sig ? sig.entry : (S.scan?.swing_longs?.[0]?.entry || "");
+    const sl = sig ? sig.stop : (S.scan?.swing_longs?.[0]?.stop || "");
+    const tp = sig ? sig.t2 : (S.scan?.swing_longs?.[0]?.t2 || "");
+    const sym = sig ? sig.symbol : S.btSym;
+
+    el.innerHTML = `
+      <div class="sec-head" style="margin-top:0">
+        <h2>SWING <span>LAB</span> · PORTFOLIO EQUITY CURVE</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="labStrat" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+            ${["Pullback to 20 EMA", "20-Day Breakout", "55-Day Turtle", "VCP Tightening Break", "RSI(2) Dip", "Supertrend Flip"].map((x) => `<option ${S.labStrat === x ? "selected" : ""}>${x}</option>`).join("")}
+          </select>
+          <select id="labExit" style="background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px">
+            ${[["rr3_40", "3R / 40d"], ["rr2_20", "2R / 20d"], ["ema20", "Close < EMA20"], ["trail3", "3× ATR Trail"]].map(([k, l]) => `<option value="${k}" ${S.labExit === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="lab-grid">
+        <div class="card">
+          <div class="h">After full Indian CNC delivery costs (STT + Stamp + Exch + DP + GST + Slippage)</div>
+          <div id="eqStats" style="margin:8px 0"></div>
+          <canvas id="eqCanvas"></canvas>
+          <div class="muted" style="font-size:11px;margin-top:6px">
+            <b style="color:#3b82f6">— System</b> &nbsp; <b style="color:#94a3b8">— Equal-Weight Universe</b> &nbsp; <b style="color:#f59e0b">— Nifty 50</b> &nbsp; <b>▮ Grey bands = In cash (Nifty &lt; 200-DMA)</b>
+          </div>
+        </div>
+        <div class="card">
+          <div class="h">MONTE CARLO TIME MACHINE (day-trader-skill)</div>
+          <div class="form-row" style="margin-top:8px">
+            <div><label>Symbol</label><input id="tmSym" value="${sym}"/></div>
+            <div><label>Horizon</label><select id="tmHor"><option value="SWING">SWING (1D)</option><option value="INTRADAY">INTRADAY (5m)</option></select></div>
+            <div><label>Dir</label><select id="tmDir"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select></div>
+            <div><label>Entry</label><input id="tmE" type="number" step="0.1" value="${ep}"/></div>
+            <div><label>Stop</label><input id="tmS" type="number" step="0.1" value="${sl}"/></div>
+            <div><label>Target</label><input id="tmT" type="number" step="0.1" value="${tp}"/></div>
+          </div>
+          <button class="btn-primary" id="tmRun" style="width:100%;margin-top:8px">Run 5,000 Stop-First Replays</button>
+          <div id="tmOut" style="margin-top:10px" class="muted">Click Run to compute honest odds, break-even gap &amp; P5–P95 fan chart.</div>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <h2>SINGLE-STOCK BACKTEST <span class="blue" id="btLabel">${S.btSym}</span></h2>
+        <div style="display:flex;gap:8px">
+          <input id="btSymIn" value="${S.btSym}" style="width:130px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px" class="mono"/>
+          <button class="btn-ghost" id="btRun">Test Stock</button>
+        </div>
+      </div>
+      <div class="card" id="btOut"><div class="muted">Running 13 swing strategies...</div></div>
+    `;
+
+    $("labStrat").onchange = (e) => { S.labStrat = e.target.value; loadEq(); };
+    $("labExit").onchange = (e) => { S.labExit = e.target.value; loadEq(); };
+    $("btRun").onclick = () => { S.btSym = $("btSymIn").value.toUpperCase(); $("btLabel").textContent = S.btSym; loadBt(); };
+    $("tmRun").onclick = runTm;
+
+    async function loadEq() {
+      const d = await apiGet(`/api/swing-lab?strategy=${encodeURIComponent(S.labStrat)}&exit=${S.labExit}`);
+      if (!d.dates.length) return;
+      const st = d.stats;
+      $("eqStats").innerHTML = `<table class="tbl"><thead><tr><th>Curve</th><th>CAGR</th><th>Max DD</th><th>Sharpe</th><th>Final (₹100)</th></tr></thead>
+        <tbody>
+          <tr><td><b style="color:#3b82f6">${d.strategy}</b></td><td class="${cls(st.system.cagr)}">${pct(st.system.cagr, 1)}</td><td class="down">${st.system.max_dd}%</td><td>${st.system.sharpe}</td><td>${st.system.final}</td></tr>
+          <tr><td>Equal-Weight Universe</td><td>${pct(st.universe.cagr, 1)}</td><td>${st.universe.max_dd}%</td><td>${st.universe.sharpe}</td><td>${st.universe.final}</td></tr>
+          <tr><td>Nifty 50</td><td>${pct(st.nifty.cagr, 1)}</td><td>${st.nifty.max_dd}%</td><td>${st.nifty.sharpe}</td><td>${st.nifty.final}</td></tr>
+        </tbody></table>`;
+      const cv = $("eqCanvas"), dpr = window.devicePixelRatio || 1;
+      const w = cv.clientWidth || 680, h = cv.clientHeight || 260;
+      cv.width = w * dpr; cv.height = h * dpr;
+      const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const dark = document.documentElement.classList.contains("dark");
+      ctx.fillStyle = dark ? "#030508" : "#f8fafc"; ctx.fillRect(0, 0, w, h);
+      const allV = [...d.system, ...d.universe, ...d.nifty];
+      const mn = Math.min(...allV) * 0.96, mx = Math.max(...allV) * 1.04;
+      const xOf = (i) => 12 + (i / Math.max(1, d.dates.length - 1)) * (w - 58);
+      const yOf = (v) => 16 + ((mx - v) / Math.max(0.1, mx - mn)) * (h - 38);
+      // Shaded CASH bands
+      ctx.fillStyle = dark ? "rgba(148,163,184,0.12)" : "rgba(100,116,139,0.15)";
+      d.cash.forEach((c, i) => { if (c) ctx.fillRect(xOf(i), 14, Math.max(1.5, (w - 58) / d.dates.length), h - 34); });
+      const draw = (arr, col, lw) => {
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
+        arr.forEach((v, i) => (i ? ctx.lineTo(xOf(i), yOf(v)) : ctx.moveTo(xOf(i), yOf(v))));
+        ctx.stroke();
+      };
+      draw(d.universe, "#94a3b8", 1.3);
+      draw(d.nifty, "#f59e0b", 1.5);
+      draw(d.system, "#3b82f6", 2.3);
+      ctx.fillStyle = "#64748b"; ctx.font = "10px 'JetBrains Mono', monospace";
+      ctx.fillText(mx.toFixed(0), w - 42, 22); ctx.fillText(mn.toFixed(0), w - 42, h - 22);
+      ctx.fillText(d.dates[0], 12, h - 6); ctx.fillText(d.dates[d.dates.length - 1], w - 115, h - 6);
+    }
+    async function loadBt() {
+      const b = await apiGet(`/api/backtest/${encodeURIComponent(S.btSym)}?exit=${S.btExit}`);
+      $("btOut").innerHTML = b.strategies.length ? `<div class="tw"><table class="tbl"><thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>Avg Net %</th><th>Expectancy</th><th>PF</th><th>Max DD</th><th>Avg Days</th></tr></thead><tbody>
+        ${b.strategies.map((x) => `<tr><td><b>${x.strategy}</b></td><td>${x.trades}</td><td>${x.win_pct}%</td><td class="${cls(x.avg_net_pct)}">${pct(x.avg_net_pct)}</td><td class="${cls(x.expectancy_r)}"><b>${x.expectancy_r >= 0 ? "+" : ""}${x.expectancy_r}R</b></td><td>${x.pf ?? "∞"}</td><td class="down">${x.max_dd}%</td><td>${x.avg_days}d</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="muted">Not enough history for ${S.btSym}.</div>`;
+    }
+    async function runTm() {
+      try {
+        $("tmOut").innerHTML = "Simulating 5,000 stop-first paths...";
+        const t = await apiPost("/api/timemachine", { symbol: $("tmSym").value, horizon: $("tmHor").value, direction: $("tmDir").value, entry: $("tmE").value, stop: $("tmS").value, target: $("tmT").value, replays: 5000 });
+        const W = 400, H = 165, pL = 44, pR = 10, pT = 10, pB = 18;
+        const vals = [t.stop, t.target, t.entry, ...t.fan.flatMap((x) => [x.p05, x.p95])];
+        const mn = Math.min(...vals) * 0.996, mx = Math.max(...vals) * 1.004;
+        const xO = (s) => pL + (s / Math.max(1, t.steps)) * (W - pL - pR);
+        const yO = (v) => pT + ((mx - v) / Math.max(0.01, mx - mn)) * (H - pT - pB);
+        const area = (lo, hi) => `M ${t.fan.map((d) => `${xO(d.step)},${yO(d[hi])}`).join(" L ")} L ${[...t.fan].reverse().map((d) => `${xO(d.step)},${yO(d[lo])}`).join(" L ")} Z`;
+        const med = t.fan.map((d, i) => `${i ? "L" : "M"} ${xO(d.step)},${yO(d.p50)}`).join(" ");
+        $("tmOut").innerHTML = `
+          <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:${t.tone === "POSITIVE" ? "var(--up-bg)" : t.tone === "NEGATIVE" ? "var(--down-bg)" : "var(--amber-bg)"}">
+            <b style="font-size:13.5px">${t.verdict}</b>
+            <div class="mono" style="font-size:11px;margin-top:2px">Target ${t.decided_pct}% vs Break-even ${t.be_pct}% (${t.edge_gap_pts >= 0 ? "+" : ""}${t.edge_gap_pts} pts) · Avg ${t.avg_r >= 0 ? "+" : ""}${t.avg_r}R</div>
+          </div>
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;margin-top:8px;background:var(--canvas);border-radius:8px">
+            <path d="${area("p05", "p95")}" fill="rgba(59,130,246,0.14)"/><path d="${area("p25", "p75")}" fill="rgba(59,130,246,0.24)"/>
+            <path d="${med}" fill="none" stroke="#3b82f6" stroke-width="2"/>
+            <line x1="${pL}" x2="${W - pR}" y1="${yO(t.target)}" y2="${yO(t.target)}" stroke="#22c55e" stroke-dasharray="4 3"/>
+            <line x1="${pL}" x2="${W - pR}" y1="${yO(t.stop)}" y2="${yO(t.stop)}" stroke="#f43f5e" stroke-dasharray="4 3"/>
+            <text x="4" y="${yO(t.target) + 3}" fill="#22c55e" font-size="9" font-family="monospace">T ${t.target}</text>
+            <text x="4" y="${yO(t.stop) + 3}" fill="#f43f5e" font-size="9" font-family="monospace">SL ${t.stop}</text>
+          </svg>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px;text-align:center" class="mono">
+            <div class="card" style="padding:6px"><small class="muted">Target</small><br><b class="up">${t.target_pct}%</b></div>
+            <div class="card" style="padding:6px"><small class="muted">Stop</small><br><b class="down">${t.stop_pct}%</b></div>
+            <div class="card" style="padding:6px"><small class="muted">Neither</small><br><b class="amber">${t.neither_pct}%</b></div>
+          </div>`;
+      } catch (e) { $("tmOut").innerHTML = `<div class="down">${e.message}</div>`; }
+    }
+    loadEq(); loadBt();
+    if (sig) runTm();
+  }
+
+  // ===================== 4. STOCK CHART (lightweight-charts) + RESEARCH NOTE MODAL =====================
+  async function openStock(sym, tf = "1d") {
+    S.activeSymbol = sym;
+    const modal = $("stockModal"), body = $("modalBody");
+    modal.hidden = false;
+    body.innerHTML = `<div class="boot"><div class="spin"></div>Loading ${sym} (${tf}) chart &amp; Research Note...</div>`;
+    const [det, memo] = await Promise.all([
+      apiGet(`/api/stock/${encodeURIComponent(sym)}?tf=${tf}&preset=${S.preset}`),
+      apiGet(`/api/research/${encodeURIComponent(sym)}`),
+    ]);
+
+    const ringColor = memo.total == null ? "#64748b" : memo.total >= 70 ? "#22c55e" : memo.total >= 55 ? "#f59e0b" : "#f43f5e";
+    const dash = memo.total != null ? (memo.total / 100) * 251.2 : 0;
+    const rngPct = memo.high52 && memo.low52 && memo.ltp && memo.high52 > memo.low52 ? Math.max(0, Math.min(100, ((memo.ltp - memo.low52) / (memo.high52 - memo.low52)) * 100)) : 50;
+
+    // 7-quarter combo bars + profit line SVG
+    const qSvg = memo.quarters.length ? (() => {
+      const qs = memo.quarters.slice(-7), W = 380, H = 130;
+      const maxI = Math.max(1, ...qs.map((q) => Math.abs(q.income_cr || 0)));
+      const maxP = Math.max(1, ...qs.map((q) => Math.abs(q.profit_cr || 0)));
+      const bw = (W - 36) / qs.length;
+      const bars = qs.map((q, i) => {
+        const bh = Math.max(4, ((q.income_cr || 0) / maxI) * 80);
+        return `<rect x="${18 + i * bw + 6}" y="${102 - bh}" width="${bw - 12}" height="${bh}" rx="3" fill="rgba(59,130,246,0.45)"/><text x="${18 + i * bw + bw / 2}" y="120" text-anchor="middle" fill="#7c879b" font-size="9">${q.label}</text>`;
+      }).join("");
+      const line = qs.map((q, i) => `${i ? "L" : "M"} ${18 + i * bw + bw / 2},${100 - ((Math.max(0, q.profit_cr || 0)) / maxP) * 70}`).join(" ");
+      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${bars}<path d="${line}" fill="none" stroke="#22c55e" stroke-width="2.2"/></svg>`;
+    })() : `<div class="muted" style="font-size:11px;padding:18px 0">Quarterly NSE filings unavailable right now (no numbers fabricated).</div>`;
+
+    const liq = det.smc?.liquidity || {};
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 class="cond" style="margin:0;font-size:28px">${det.symbol}</h2>
+            <span class="pill blue">${det.sector}</span>
+            <span class="pill ${memo.decision === "Buy" ? "up" : memo.decision === "Avoid" ? "down" : "amber"}">${memo.decision.toUpperCase()}</span>
+            <span class="mono muted">${fmtInr(memo.ltp, 2)} · ${memo.price_date}</span>
+          </div>
+          <div class="muted" style="font-size:12px">${memo.name} · ${memo.basic}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <div class="seg"><button id="tf1d" class="${tf === "1d" ? "on" : ""}">1D</button><button id="tf5m" class="${tf === "5m" ? "on" : ""}">5m</button></div>
+          <button class="btn-ghost" onclick="document.getElementById('stockModal').hidden=true">✕</button>
+        </div>
+      </div>
+
+      <div class="tog-bar">
+        <span class="tog on" data-ov="ma">EMA20 / SMA50 / SMA200</span>
+        <span class="tog on" data-ov="ob">Order blocks (${det.smc?.order_blocks?.length || 0})</span>
+        <span class="tog on" data-ov="liq">Liquidity (PDH/PDL/ORB)</span>
+        <span class="tog on" data-ov="sig">Signal &amp; Risk:Reward</span>
+      </div>
+
+      <div class="chart-grid">
+        <div id="tvChart"></div>
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;max-height:420px;overflow:auto">
+          <div>
+            <div class="h">SMC Structure</div>
+            <div style="font-size:12.5px;margin-top:3px"><b class="${det.smc?.bias === "BULL" ? "up" : det.smc?.bias === "BEAR" ? "down" : "amber"}">${det.smc?.bias || "NEUTRAL"}</b>${det.smc?.structure_last ? ` · ${det.smc.structure_last.label} @ ${det.smc.structure_last.level}` : ""}</div>
+          </div>
+          <div>
+            <div class="h">Active Order Blocks</div>
+            ${(det.smc?.order_blocks || []).slice(0, 3).map((z) => `<div class="mono" style="font-size:11px;margin-top:2px"><span class="${z.dir > 0 ? "up" : "down"}">${z.dir > 0 ? "Bull" : "Bear"}</span> ${z.lo}–${z.hi} (${z.dist_pct}%)</div>`).join("") || `<div class="muted" style="font-size:11px">None near price</div>`}
+          </div>
+          <div>
+            <div class="h">Liquidity Levels</div>
+            <div class="mono" style="font-size:11px">PDH ${liq.pdh ?? "—"} · PDL ${liq.pdl ?? "—"}${liq.or_hi ? `<br>ORB ${liq.or_lo}–${liq.or_hi}` : ""}${liq.vwap ? `<br>VWAP ${liq.vwap}` : ""}</div>
+            ${(liq.swept || []).map((x) => `<div class="amber" style="font-size:10.5px">${x}</div>`).join("")}
+          </div>
+          ${det.signal ? `
+            <div style="border-top:1px solid var(--line);padding-top:8px">
+              <div class="h">3 Entry Precision Options</div>
+              ${det.signal.entries.map((e) => `<div style="margin-top:5px;font-size:11px"><b>${e.label}</b> <span class="mono blue">${fmtInr(e.price, 1)}</span> <span class="amber mono">${e.rr}R</span><div class="muted" style="font-size:10px">${e.pros}</div></div>`).join("")}
+              <button class="btn-up" id="modalPaperBtn" style="width:100%;margin-top:8px">Open Risk-Checked Paper Ticket</button>
+            </div>` : ""}
+        </div>
+      </div>
+
+      <!-- Iconic market-lab Research Note + Prompt 2 IC Memo -->
+      <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:16px">
+        ${memo.veto.length ? `<div style="padding:9px 12px;border-radius:8px;background:var(--down-bg);color:var(--down);margin-bottom:12px;font-size:12px"><b>INVESTMENT VETO:</b> ${memo.veto.join(" · ")}</div>` : ""}
+        <div class="rn-top">
+          <div>
+            <div class="h">RESEARCH NOTE / IC MEMO · ${memo.price_date}</div>
+            <h3 style="margin:4px 0 6px;font-size:20px">${memo.name}</h3>
+            ${memo.summary.map((l) => `<p style="margin:3px 0;font-size:12px;color:var(--ink2)">• ${l}</p>`).join("")}
+            ${memo.wiki ? `<p style="margin-top:8px;font-size:11.5px;border-left:2px solid var(--line);padding-left:10px" class="muted">${memo.wiki.text}</p>` : ""}
+          </div>
+          <div style="text-align:center">
+            <div class="ring">
+              <svg width="96" height="96"><circle cx="48" cy="48" r="40" fill="none" stroke="var(--line)" stroke-width="8"/><circle cx="48" cy="48" r="40" fill="none" stroke="${ringColor}" stroke-width="8" stroke-dasharray="${dash} 251.2" stroke-linecap="round"/></svg>
+              <div class="val" style="color:${ringColor}">${memo.total ?? "—"}<small>OUT OF 100</small></div>
+            </div>
+            <div style="font-size:10.5px;margin-top:4px" class="muted">Verified wt: <b>${memo.verified_wt}/100</b></div>
+          </div>
+          <div>
+            ${memo.breakdown.map((b) => `<div class="bar-row"><span>${b.cat} <small class="muted">(${b.wt})</small></span><div class="bar-track"><i style="width:${(b.score || 0) * 10}%;background:${b.score == null ? "#475569" : b.score >= 7 ? "#22c55e" : b.score >= 5 ? "#f59e0b" : "#f43f5e"}"></i></div><span class="mono" style="text-align:right">${b.score == null ? "—" : b.score.toFixed(1)}</span></div>`).join("")}
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:14px">
+          <div class="card">
+            <div class="h">Results · Last Quarters (Income Bars + Profit Line)</div>
+            ${qSvg}
+            <div class="muted mono" style="font-size:11px;margin-top:4px">TTM Inc: ${memo.ttm.income ? fmtInr(memo.ttm.income) + " Cr" : "—"} · PAT: ${memo.ttm.profit != null ? fmtInr(memo.ttm.profit) + " Cr" : "—"} · Margin: ${memo.ttm.margin ?? "—"}%</div>
+          </div>
+          <div class="card">
+            <div class="h">Valuation &amp; 52-Week Range</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px" class="mono">
+              <div><small class="muted">MCap</small><br><b>${memo.mcap_cr ? fmtInr(memo.mcap_cr) + " Cr" : "—"}</b></div>
+              <div><small class="muted">P/E vs Sector</small><br><b>${memo.pe ?? "—"}× / ${memo.sector_pe ?? "—"}×</b></div>
+              <div><small class="muted">Base Fair Value</small><br><b class="blue">${fmtInr(memo.fair_value, 1)}</b></div>
+              <div><small class="muted">20% MoS Entry</small><br><b class="up">${fmtInr(memo.entry_mos20, 1)}</b></div>
+            </div>
+            <div class="range-bar"><div class="range-dot" style="left:${rngPct}%"></div></div>
+            <div class="mono muted" style="display:flex;justify-content:space-between;font-size:10px"><span>52W L ${memo.low52 ?? "—"}</span><span>52W H ${memo.high52 ?? "—"}</span></div>
+          </div>
+          <div class="card">
+            <div class="h">Bear / Base / Bull Valuation (EPS × P/E)</div>
+            <table class="tbl" style="margin-top:6px"><thead><tr><th>Case</th><th>P/E</th><th>Value</th><th>Upside</th></tr></thead><tbody>
+              ${memo.valuation.map((v) => `<tr><td><b>${v.scenario}</b></td><td>${v.pe ? v.pe + "×" : "—"}</td><td>${fmtInr(v.value, 1)}</td><td class="${cls(v.upside)}">${pct(v.upside, 1)}</td></tr>`).join("")}
+            </tbody></table>
+            <div class="muted" style="font-size:10.5px;margin-top:8px"><b>Unverified (AR needed):</b> ${memo.unverified.join(" · ")}</div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $("tf1d").onclick = () => openStock(sym, "1d");
+    $("tf5m").onclick = () => openStock(sym, "5m");
+    if ($("modalPaperBtn") && det.signal) $("modalPaperBtn").onclick = () => openTicketModal(det.signal);
+
+    // Mount TradingView lightweight-charts
+    const container = $("tvChart");
+    const dark = document.documentElement.classList.contains("dark");
+    if (window.LightweightCharts && container) {
+      const chart = LightweightCharts.createChart(container, {
+        width: container.clientWidth,
+        height: 420,
+        layout: { background: { color: dark ? "#05070b" : "#ffffff" }, textColor: dark ? "#94a3b8" : "#334155" },
+        grid: { vertLines: { color: dark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)" }, horzLines: { color: dark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)" } },
+        timeScale: { timeVisible: tf === "5m", borderColor: dark ? "rgba(255,255,255,0.1)" : "#e2e8f0" },
+        rightPriceScale: { borderColor: dark ? "rgba(255,255,255,0.1)" : "#e2e8f0" },
+      });
+      const cs = chart.addCandlestickSeries({ upColor: "#22c55e", downColor: "#f43f5e", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#f43f5e" });
+      cs.setData(det.candles);
+      const addLine = (arr, color, lw = 1.4) => { const s = chart.addLineSeries({ color, lineWidth: lw, priceLineVisible: false, lastValueVisible: false }); s.setData(arr); };
+      addLine(det.ema20, "#38bdf8", 1.3);
+      addLine(det.sma50, "#f59e0b", 1.3);
+      addLine(det.sma200, "#a78bfa", 1.4);
+      if (tf === "5m" && det.smc?.vwap?.length) addLine(det.smc.vwap, "#ec4899", 1.5);
+      if (det.smc?.markers?.length) {
+        cs.setMarkers(det.smc.markers.map((m) => ({
+          time: m.time, position: m.dir === "bull" ? "belowBar" : "aboveBar",
+          color: m.dir === "bull" ? "#22c55e" : "#f43f5e", shape: m.dir === "bull" ? "arrowUp" : "arrowDown", text: m.type,
+        })));
+      }
+      if (det.signal) {
+        cs.createPriceLine({ price: det.signal.entry, color: "#3b82f6", lineWidth: 1, lineStyle: 2, title: "ENTRY" });
+        cs.createPriceLine({ price: det.signal.stop, color: "#f43f5e", lineWidth: 1, lineStyle: 2, title: "STOP" });
+        cs.createPriceLine({ price: det.signal.t2, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: "T2" });
+      }
+      if (liq.pdh) cs.createPriceLine({ price: liq.pdh, color: "#f59e0b", lineWidth: 1, lineStyle: 3, title: "PDH" });
+      if (liq.pdl) cs.createPriceLine({ price: liq.pdl, color: "#f59e0b", lineWidth: 1, lineStyle: 3, title: "PDL" });
+      chart.timeScale().fitContent();
+    }
+  }
+
+  // ===================== 5. EXPLICIT 'YES' APPROVAL TICKET =====================
+  async function openTicketModal(sig) {
+    const modal = $("ticketModal"), body = $("ticketBody");
+    modal.hidden = false;
+    const chk = await apiPost("/api/risk/check", { symbol: sig.symbol, horizon: sig.horizon, direction: sig.direction, entry: sig.entry, stop: sig.stop, target: sig.t2 });
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 class="cond" style="margin:0;font-size:22px">ORDER TICKET · <span class="blue">${sig.symbol}</span></h3>
+        <span class="pill ${chk.verdict === "PASS" ? "up" : "down"}">${chk.verdict} · #${chk.fingerprint}</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">${sig.direction} · ${sig.horizon} · ${sig.strategy} (Paper Only)</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0" class="mono">
+        <div class="card" style="padding:8px"><small class="muted">Qty / Notional</small><br><b>${chk.qty} / ${fmtInr(chk.notional)}</b></div>
+        <div class="card" style="padding:8px"><small class="muted">Max Loss (SL)</small><br><b class="down">${fmtInr(chk.risk_inr)} (${chk.risk_pct}%)</b></div>
+        <div class="card" style="padding:8px"><small class="muted">Est. Reward (T2)</small><br><b class="up">${fmtInr(chk.reward_inr)} (${chk.rr}R)</b></div>
+        <div class="card" style="padding:8px"><small class="muted">Est. NSE Charges</small><br><b>${fmtInr(chk.cost_inr)}</b></div>
+      </div>
+      ${chk.blocks.map((b) => `<div class="down" style="font-size:11.5px;margin:4px 0">BLOCK: ${b}</div>`).join("")}
+      ${chk.warnings.map((w) => `<div class="amber" style="font-size:11.5px;margin:4px 0">WARN: ${w}</div>`).join("")}
+      <div style="margin-top:12px">
+        <label class="h">Type literal <code>yes</code> to approve this ONE order:</label>
+        <input id="yesInput" placeholder="yes" style="width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:var(--ink)" class="mono"/>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn-ghost" style="flex:1" onclick="document.getElementById('ticketModal').hidden=true">Cancel</button>
+        <button class="btn-primary" id="approveBtn" style="flex:1" ${chk.verdict !== "PASS" ? "disabled" : ""}>Approve Paper Order</button>
+      </div>`;
+    $("approveBtn").onclick = async () => {
+      try {
+        await apiPost("/api/journal/approve", {
+          symbol: sig.symbol, horizon: sig.horizon, direction: sig.direction, strategy: sig.strategy,
+          entry: sig.entry, stop: sig.stop, target: sig.t2, qty: chk.qty, reply: $("yesInput").value,
+        });
+        toast(`Approved paper trade: ${sig.direction} ${chk.qty} × ${sig.symbol}`, "ok");
+        modal.hidden = true;
+      } catch (e) { toast(e.message, "err"); }
+    };
+  }
+
+  // ===================== 6. RISK PIPELINE & JOURNAL INTELLIGENCE =====================
+  async function renderJournal() {
+    const el = $("tab-journal");
+    const d = await apiGet("/api/journal");
+    const intel = d.intel, cfg = d.config;
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+        ${[["Net P&L (Paper)", fmtInr(intel.net_pnl), cls(intel.net_pnl)], ["Win Rate", `${intel.win_pct}%`, ""], ["Closed / Open", `${intel.closed} / ${intel.open}`, "blue"], ["Profit Factor", intel.pf ?? "—", "amber"], ["Expectancy", `${intel.expectancy_r >= 0 ? "+" : ""}${intel.expectancy_r}R`, cls(intel.expectancy_r)]].map(([k, v, c]) => `<div class="card"><div class="h">${k}</div><div class="mono ${c}" style="font-size:20px;font-weight:700;margin-top:4px">${v}</div></div>`).join("")}
+      </div>
+      <div class="lab-grid" style="margin-top:12px">
+        <div class="card">
+          <div class="h">Trading Journal Intelligence Analyst (Prompt 1 #7)</div>
+          ${intel.mistakes.map((m) => `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--down-bg);color:var(--down);font-size:12px">${m}</div>`).join("")}
+          ${intel.actions.map((a) => `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--card2);font-size:12px">• ${a}</div>`).join("")}
+        </div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center"><div class="h">Mechanical Risk Guardrails</div><button class="btn-up" id="saveCfg">Save</button></div>
+          <div class="form-row" style="margin-top:10px">
+            <div><label>Capital ₹</label><input id="cCap" type="number" value="${cfg.capital_inr}"/></div>
+            <div><label>Max Risk %</label><input id="cRisk" type="number" step="0.1" value="${cfg.max_risk_pct}"/></div>
+            <div><label>Daily Loss %</label><input id="cDay" type="number" step="0.1" value="${cfg.max_daily_loss_pct}"/></div>
+            <div><label>Max Pos %</label><input id="cPos" type="number" value="${cfg.max_position_pct}"/></div>
+            <div><label>Cash Buf %</label><input id="cBuf" type="number" value="${cfg.cash_buffer_pct}"/></div>
+            <div><label>Min R:R</label><input id="cRr" type="number" step="0.1" value="${cfg.min_rr}"/></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div class="h">Paper Trade Log (${d.trades.length}) · synced to data/journal/swingtracker-journal.md</div>
+          <button class="btn-ghost" id="toggleCsv">Import CSV</button>
+        </div>
+        <div id="csvBox" hidden style="margin-bottom:10px">
+          <textarea id="csvTxt" rows="3">symbol,direction,horizon,strategy,entry,stop,target,exit,qty,date,hour
+RELIANCE,LONG,SWING,20-Day Breakout,1280,1245,1350,1342,20,2026-12-10,10</textarea>
+          <button class="btn-primary" id="doImport" style="margin-top:6px">Import Trades</button>
+        </div>
+        <div class="tw"><table class="tbl"><thead><tr><th>Date</th><th>Symbol</th><th>Dir</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>Target</th><th>Qty</th><th>P&amp;L</th><th>R</th><th>Action</th></tr></thead><tbody>
+          ${d.trades.map((t) => `<tr><td>${t.date}</td><td><b>${t.symbol}</b></td><td><span class="pill ${t.direction === "LONG" ? "up" : "down"}">${t.direction}</span></td><td style="font-family:Inter">${t.strategy}</td><td>${t.entry}</td><td class="down">${t.stop}</td><td class="up">${t.target}</td><td>${t.qty}</td><td class="${cls(t.pnl_inr)}">${t.status === "CLOSED" ? fmtInr(t.pnl_inr) : "OPEN"}</td><td>${t.status === "CLOSED" ? t.r_mult + "R" : "—"}</td><td>${t.status === "OPEN" ? `<button class="btn-ghost" data-close="${t.id}" data-tp="${t.target}">Close</button>` : ""} <button class="btn-ghost" data-del="${t.id}">✕</button></td></tr>`).join("") || `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px">No paper trades logged yet.</td></tr>`}
+        </tbody></table></div>
+      </div>`;
+
+    $("saveCfg").onclick = async () => {
+      await apiPost("/api/risk/config", { ...cfg, capital_inr: +$("cCap").value, max_risk_pct: +$("cRisk").value, max_daily_loss_pct: +$("cDay").value, max_position_pct: +$("cPos").value, cash_buffer_pct: +$("cBuf").value, min_rr: +$("cRr").value });
+      toast("Risk guardrails saved.", "ok");
+    };
+    $("toggleCsv").onclick = () => ($("csvBox").hidden = !$("csvBox").hidden);
+    $("doImport").onclick = async () => { const r = await apiPost("/api/journal/import", { csv: $("csvTxt").value }); toast(`Imported ${r.imported} trade(s).`, "ok"); renderJournal(); };
+    el.querySelectorAll("[data-close]").forEach((b) => (b.onclick = async () => { const px = prompt("Exit price (₹):", b.dataset.tp); if (!px) return; await apiPost("/api/journal/close", { id: b.dataset.close, exit: +px }); renderJournal(); }));
+    el.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { await fetch(`/api/journal/${encodeURIComponent(b.dataset.del)}`, { method: "DELETE" }); renderJournal(); }));
+  }
+
+  // Click backdrop to close modals
+  ["stockModal", "ticketModal"].forEach((id) => ($(id).onclick = (e) => { if (e.target === $(id)) $(id).hidden = true; }));
+
+  // Boot
+  apiGet("/api/universe").then((r) => (S.universe = r.stocks)).catch(() => {});
+  loadScan(false);
+})();

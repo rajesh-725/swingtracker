@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SwingTracker — Smart Money, Sector Horizon, Swing Lab &amp; IC Research</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">SWING<span>TRACKER</span></div>
+      <div class="brand-sub" id="clockLine">NSE · Paper-First · Loading...</div>
+    </div>
+
+    <nav class="nav" id="mainNav">
+      <button data-tab="smart" class="on">Smart Money &amp; Picks</button>
+      <button data-tab="sector">Sector Map &amp; Macro</button>
+      <button data-tab="lab">Swing Lab &amp; Time Machine</button>
+      <button data-tab="journal">Risk &amp; Journal</button>
+    </nav>
+
+    <div class="top-actions">
+      <div class="search-wrap">
+        <input id="globalSearch" placeholder="Find NSE stock (e.g. HDFCBANK)" autocomplete="off" />
+        <div id="searchDrop" class="search-drop"></div>
+      </div>
+      <div class="seg" id="presetSeg">
+        <button data-preset="STRICT" class="on">STRICT</button>
+        <button data-preset="BALANCED">BAL</button>
+        <button data-preset="RAW">RAW</button>
+      </div>
+      <button class="btn-primary" id="refreshBtn">Refresh</button>
+      <button class="btn-ghost" id="themeBtn" title="Toggle Dark / Light">Light</button>
+    </div>
+  </header>
+
+  <div class="disc">Educational &amp; research workbench built on <b>market-lab</b> UI &amp; <b>day-trader-skill</b> safety pipeline — not SEBI-registered investment advice. Paper trading &amp; explicit literal <code>yes</code> approval enforced.</div>
+
+  <main id="appMain">
+    <div id="boot" class="boot">
+      <div class="spin"></div>
+      <div>Scanning Nifty 50 / Next 50 / F&amp;O universe, India VIX, Sectors &amp; Macro assets...</div>
+    </div>
+    <section id="tab-smart" class="tab-view" hidden></section>
+    <section id="tab-sector" class="tab-view" hidden></section>
+    <section id="tab-lab" class="tab-view" hidden></section>
+    <section id="tab-journal" class="tab-view" hidden></section>
+  </main>
+
+  <!-- Stock Chart + Research Note / IC Memo Modal (market-lab style!) -->
+  <div id="stockModal" class="modal" hidden>
+    <div class="modal-box">
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Explicit single-order 'yes' Approval Modal (day-trader-skill/ticket.py) -->
+  <div id="ticketModal" class="modal" hidden>
+    <div class="modal-box modal-sm">
+      <div id="ticketBody"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

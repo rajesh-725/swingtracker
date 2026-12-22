@@ -1,7 +1,8 @@
-node_modules/
-dist/
+__pycache__/
+*.pyc
 .env
-.fyers-token.json
+.venv/
+data/py_cache/
 data/cache/
 data/*.log
 *.local
